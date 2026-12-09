@@ -177,6 +177,8 @@ PLIST
 
 mkdir "$app/Contents/Resources/en.lproj"   # English is the text in the code, and the only language (since 2026-11-15)
 
+# Open at Login: launchd runs the app itself and starts it again after a crash (KeepAlive Crashed), not after a clean
+# quit; Interactive gives it an app's resource limits rather than a background daemon's (mac/cli.swift, joinLoginJob).
 mkdir -p "$app/Contents/Library/LaunchAgents"
 cat > "$app/Contents/Library/LaunchAgents/$id.login.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -184,9 +186,11 @@ cat > "$app/Contents/Library/LaunchAgents/$id.login.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>Label</key><string>$id.login</string>
 <key>BundleProgram</key><string>Contents/MacOS/STT</string>
-<key>ProgramArguments</key><array><string>Contents/MacOS/STT</string><string>--login</string></array>
+<key>ProgramArguments</key><array><string>Contents/MacOS/STT</string><string>--background</string></array>
 <key>AssociatedBundleIdentifiers</key><array><string>$id</string></array>
 <key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+<key>ProcessType</key><string>Interactive</string>
 <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict></plist>
 PLIST

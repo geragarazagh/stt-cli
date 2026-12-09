@@ -955,11 +955,12 @@ func keyCode(of letter: String, in layout: TISInputSource? = nil) -> Int {
         let args = CommandLine.arguments
         // The command line (cli.swift) exits when it is one; the app goes on otherwise.
         _ = MainActor.assumeIsolated { runCommandLine(args) }
-        startInBackgroundIfAtLogin()
 
         // For tests from a terminal only: a copy started as an app (`open -n … --args --pasteboard X`) would send every
         // dictation to a pasteboard of somebody else's choosing (security pass 2026-11-10).
         let pasteboard = args.count > 2 && args[1] == "--pasteboard" && !answersForItself() ? NSPasteboard(name: .init(args[2])) : .general
+        // The app proper (launched as an app or by launchd), not a test run from a terminal: one watched copy (cli.swift).
+        if answersForItself() { MainActor.assumeIsolated { joinLoginJob() } }
 
         MainActor.assumeIsolated {
             let app = NSApplication.shared

@@ -515,6 +515,54 @@ private func openApp() {
     p.waitUntilExit()
 }
 
+// Open at Login is a launchd agent (Contents/Library/LaunchAgents/<id>.login.plist in the bundle) that runs this binary
+// with --background and KeepAlive {Crashed = true}, Apple's standard way to keep a background app alive: launchd starts it
+// again within seconds after a crash (SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP), and only then; a clean quit (`stop`,
+// Sparkle's install), a Force Quit (SIGKILL) and a logout's SIGTERM leave it down (measured on HoldQ 2026-12-09; the
+// pattern: HHM dev/apps.md, «CLI editions»). launchd watches only what it started itself, so while the job is registered
+// the running copy must be the job's own:
+// - a copy started any other way (`open`, a double-click, Sparkle's relaunch after an update) asks launchd to start the
+//   job and exits; `launchctl kickstart` without -k does nothing when the job already runs, so there is one copy either way;
+// - the job's copy quits any other copy still running (an unwatched one started before `login on`).
+private var jobLabel: String { "\(cliID).login" }
+private var isJob: Bool { ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == jobLabel }
+
+// Asks launchd to start the login job; false when the job is not loaded (Open at Login off, waiting for approval, or
+// launchd refused it), and the caller then runs or starts an unwatched copy, as with Open at Login off.
+private func kickstartJob() -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = ["kickstart", "gui/\(getuid())/\(jobLabel)"]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return false }
+    p.waitUntilExit()
+    return p.terminationStatus == 0
+}
+
+// Called when the binary runs as the app (no command): settles which copy runs, as above.
+@MainActor func joinLoginJob() {
+    if isJob {
+        let old = others()
+        old.forEach { $0.terminate() }
+        if !wait(5, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
+    } else if loginService.status == .enabled, kickstartJob() {
+        exit(0)
+    }
+}
+
+// `login on` and `login off` quit the running copy (below); a quit mid-dictation would lose its words, so they wait for
+// it to end, as a silent update does.
+@MainActor private func quitForLogin(_ leftAs: String) {
+    guard !others().isEmpty else { return }
+    if appState()?["recording"] as? Bool == true {
+        print("Waiting for the dictation to end…")
+        guard wait(600, { appState()?["recording"] as? Bool != true }) else { fail("STT is still recording; Open at Login left \(leftAs).") }
+    }
+    others().forEach { $0.terminate() }
+    guard wait(10, { others().isEmpty }) else { fail("STT did not quit; Open at Login left \(leftAs).") }
+}
+
 // Runs the main run loop until `done` or the time is up; true when done.
 @MainActor private func wait(_ seconds: Double, _ done: () -> Bool) -> Bool {
     let end = Date().addingTimeInterval(seconds)
@@ -558,9 +606,19 @@ private func modelNamed(_ name: String) -> ASRModel? {
                 if loginService.status == .requiresApproval {
                     fail("Open at Login waits for approval: System Settings > General > Login Items & Extensions, turn STT on.")
                 }
+                // The job starts its own copy at once (RunAtLoad). A copy already running is quit first so the two never
+                // overlap: after an overlap LaunchServices answered every later `open` with error -600 (measured on
+                // HoldQ 2026-12-09). Already on: nothing is quit, the job's copy is the running one.
+                if loginService.status != .enabled { quitForLogin("off") }
                 try loginService.register()
             } else if loginService.status != .notRegistered {
+                // Removing the job makes launchd kill the copy it runs at once, by signal, with no quit path (measured on
+                // HoldQ 2026-12-09). Open at Login off asks for no quit, so a running copy is quit cleanly first and
+                // started again after, unwatched as any start with Open at Login off.
+                let wasRunning = !others().isEmpty
+                quitForLogin("on")
                 try loginService.unregister()
+                if wasRunning { openApp() }
             }
         } catch {
             fail("Open at Login could not be turned \(on ? "on" : "off"): \(error.localizedDescription)")
@@ -570,7 +628,7 @@ private func modelNamed(_ name: String) -> ASRModel? {
         print("openAtLogin: \(on ? "yes" : "no")"); exit(0)
     case "start":
         guard tail.isEmpty else { fail(usage) }
-        if others().isEmpty { openApp() }
+        if others().isEmpty && !(loginService.status == .enabled && kickstartJob()) { openApp() }
         guard wait(10, { !others().isEmpty }) else { fail("STT did not start.") }
         print("running: yes"); exit(0)
     case "stop":

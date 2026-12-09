@@ -158,22 +158,6 @@ private var onHotKeyUp: (() -> Void)?
     }
 }
 
-// Open at Login is a launchd agent (Contents/Library/LaunchAgents in the bundle) that passes --login. The agent's copy only
-// starts the app through `open` and exits, because launchd kills what it started when the agent is unregistered, and
-// `stt-cli login off` would take the running app down with it (the windowed STT's way).
-func startInBackgroundIfAtLogin() {
-    guard CommandLine.arguments.contains("--login") else { return }
-    let me = ProcessInfo.processInfo.processIdentifier
-    if !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains(where: { $0.processIdentifier != me }) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = ["-g", Bundle.main.bundlePath, "--args", "--background"]
-        try? p.run()
-        p.waitUntilExit()
-    }
-    exit(0)
-}
-
 // What the windowed STT showed in an alert. With no window it is kept as the last problem, which `stt-cli status` prints,
 // and written to standard error (Console, when started by launchd).
 @MainActor var lastProblem: (time: Date, text: String)?
