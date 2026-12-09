@@ -50,8 +50,11 @@ final class SystemAudio {
     private var device = AudioObjectID(kAudioObjectUnknown)
     private var proc: AudioDeviceIOProcID?
     private let lock = NSLock()
-    private var mono: [Float] = []   // at the tap's own rate; resampled once, in stop(), off the audio thread
+    private var mono: [Float] = []   // at the tap's own rate, until drain() takes it off the audio thread
     private var rate = 48000.0
+    private var converted: [Float] = []   // 16 kHz: an hour's call is 230 MB, as the microphone's, not three times that
+    private var converter: AVAudioConverter?
+    private var from: AVAudioFormat?
 
     init() throws {
         let failed = { (step: String, s: OSStatus) in NSError(domain: "STT.call", code: Int(s), userInfo: [NSLocalizedDescriptionKey: "System audio: \(step) failed (\(s))"]) }
@@ -66,6 +69,10 @@ final class SystemAudio {
         var asbd = AudioStreamBasicDescription()
         if let f = value(tap, kAudioTapPropertyFormat, asbd) { asbd = f }
         rate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48000
+        from = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+        if let from, let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false) {
+            converter = AVAudioConverter(from: from, to: to)
+        }
         let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         let channels = max(1, Int(asbd.mChannelsPerFrame))
         let aggregate: [String: Any] = [
@@ -117,31 +124,33 @@ final class SystemAudio {
         tap = kAudioObjectUnknown
     }
 
+    // What has come since the last call, resampled to 16 kHz with one converter, so the pieces join without a seam.
+    // Called four times a second while recording (Recorder) and once more at the end.
+    func drain(last: Bool = false) {
+        lock.lock(); let raw = mono; mono.removeAll(keepingCapacity: true); lock.unlock()
+        guard let converter, let from, !raw.isEmpty || last else { return }
+        var input: AVAudioPCMBuffer?
+        if !raw.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(raw.count)), let into = b.floatChannelData?[0] {
+            b.frameLength = AVAudioFrameCount(raw.count)
+            for (i, v) in raw.enumerated() { into[i] = v }
+            input = b
+        }
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: AVAudioFrameCount(Double(raw.count) * 16000 / rate) + 1024) else { return }
+        var given = false
+        _ = converter.convert(to: out, error: nil) { _, status in
+            if !given, let input { given = true; status.pointee = .haveData; return input }
+            status.pointee = last ? .endOfStream : .noDataNow
+            return nil
+        }
+        if let c = out.floatChannelData?[0] { converted.append(contentsOf: UnsafeBufferPointer(start: c, count: Int(out.frameLength))) }
+    }
+
     func stop() -> [Float] {
         close()
-        lock.lock(); let raw = mono; mono = []; lock.unlock()
-        return resample(raw, from: rate)
+        drain(last: true)
+        defer { converted = [] }
+        return converted
     }
-}
-
-func resample(_ x: [Float], from rate: Double) -> [Float] {
-    guard !x.isEmpty else { return [] }
-    if rate == 16000 { return x }
-    guard let from = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
-          let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-          let converter = AVAudioConverter(from: from, to: to),
-          let input = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(x.count)),
-          let output = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(x.count) * 16000 / rate) + 64),
-          let into = input.floatChannelData?[0] else { return [] }
-    input.frameLength = AVAudioFrameCount(x.count)
-    for (i, v) in x.enumerated() { into[i] = v }
-    var given = false
-    _ = converter.convert(to: output, error: nil) { _, status in
-        if given { status.pointee = .endOfStream; return nil }
-        given = true; status.pointee = .haveData; return input
-    }
-    guard let result = output.floatChannelData?[0] else { return [] }
-    return Array(UnsafeBufferPointer(start: result, count: Int(output.frameLength)))
 }
 
 // The microphone and the other side laid on one track: each starts where it started in time, the sum kept in -1...1.

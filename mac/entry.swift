@@ -104,6 +104,7 @@ final class Recorder {
         joinCall()
         watch = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.joinCall()
+            if #available(macOS 14.2, *) { (self?.other as? SystemAudio)?.drain() }
         }
     }
 
