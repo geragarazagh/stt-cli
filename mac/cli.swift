@@ -521,23 +521,42 @@ private func openApp() {
 // Sparkle's install), a Force Quit (SIGKILL) and a logout's SIGTERM leave it down (measured on HoldQ 2026-12-09).
 // launchd watches only what it started itself, so while the job is registered
 // the running copy must be the job's own:
-// - a copy started any other way (`open`, a double-click, Sparkle's relaunch after an update) asks launchd to start the
-//   job and exits; `launchctl kickstart` without -k does nothing when the job already runs, so there is one copy either way;
+// - a copy started any other way (`open`, a double-click, Sparkle's relaunch after an update) exits and has launchd start
+//   the job once it is gone; `launchctl kickstart` without -k does nothing when the job already runs, so there is one copy
+//   either way. Not while it still runs: a job copy started beside a LaunchServices copy never gets Apple events
+//   (measured on Pixlift and STT 2026-12-09: a second `open` failed with -600, `stop` could quit it only by force);
 // - the job's copy quits any other copy still running (an unwatched one started before `login on`).
 private var jobLabel: String { "\(cliID).login" }
 private var isJob: Bool { ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == jobLabel }
 
 // Asks launchd to start the login job; false when the job is not loaded (Open at Login off, waiting for approval, or
 // launchd refused it), and the caller then runs or starts an unwatched copy, as with Open at Login off.
-private func kickstartJob() -> Bool {
+private func kickstartJob() -> Bool { launchctl(["kickstart", "gui/\(getuid())/\(jobLabel)"]) }
+
+private func launchctl(_ args: [String]) -> Bool {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-    p.arguments = ["kickstart", "gui/\(getuid())/\(jobLabel)"]
+    p.arguments = args
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     do { try p.run() } catch { return false }
     p.waitUntilExit()
     return p.terminationStatus == 0
+}
+
+// The same, for a copy that is not the job's: a small shell waits for this process to end, then kickstarts the job, so
+// the two copies never overlap (see above). False when the job is not loaded.
+private func kickstartAfterExit() -> Bool {
+    let target = "gui/\(getuid())/\(jobLabel)"
+    guard launchctl(["print", target]) else { return false }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.1; done; exec /bin/launchctl kickstart \"$2\"",
+                   "sh", String(getpid()), target]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return false }
+    return true
 }
 
 // Called when the binary runs as the app (no command): settles which copy runs, as above.
@@ -546,7 +565,7 @@ private func kickstartJob() -> Bool {
         let old = others()
         old.forEach { $0.terminate() }
         if !wait(5, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
-    } else if loginService.status == .enabled, kickstartJob() {
+    } else if loginService.status == .enabled, kickstartAfterExit() {
         exit(0)
     }
 }
@@ -858,7 +877,9 @@ private func modelNamed(_ name: String) -> ASRModel? {
     let before = cliVersion
     let center = DistributedNotificationCenter.default()
     var finished = false, heard = false, failed = false, installing: String?
+    let request = ["id": UUID().uuidString]
     let token = center.addObserver(forName: sttUpdateReply, object: nil, queue: .main) { n in
+        guard n.userInfo?["id"] as? String == request["id"] else { return }   // another command's replies
         let text = n.userInfo?["message"] as? String ?? ""
         let state = n.userInfo?["state"] as? String ?? ""
         MainActor.assumeIsolated {
@@ -870,8 +891,7 @@ private func modelNamed(_ name: String) -> ASRModel? {
         }
     }
     // Sent again every second until the first reply: an app just started may not listen yet (HoldQ's CLI edition, measured
-    // 2026-12-09). The id makes the repeats one request for the app.
-    let request = ["id": UUID().uuidString]
+    // 2026-12-09). The id makes the repeats one request for the app, and the app answers only a request that carries one.
     var sent = Date.distantPast
     let answered = wait(180) {
         if !heard && Date().timeIntervalSince(sent) >= 1 {

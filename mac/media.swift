@@ -102,6 +102,9 @@ final class Media {
         paused = send?(pause, nil) == true
     }
 
+    // A call began while the media was paused: it stays paused, so nothing starts playing into the call.
+    func forget() { paused = false }
+
     func resume() {
         guard paused else { return }
         paused = false

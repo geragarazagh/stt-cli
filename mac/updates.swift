@@ -39,7 +39,7 @@ extension URLSessionConfiguration {
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
         do { try updater.start() } catch { FileHandle.standardError.write(Data("STT: updates off: \(error)\n".utf8)) }
         DistributedNotificationCenter.default().addObserver(forName: sttUpdateRequest, object: nil, queue: .main) { [weak self] n in
-            let id = n.userInfo?["id"] as? String
+            guard let id = n.userInfo?["id"] as? String, !id.isEmpty else { return }   // an anonymous request is not answered
             MainActor.assumeIsolated { self?.checkAsked(id) }
         }
     }
@@ -54,13 +54,16 @@ extension URLSessionConfiguration {
         if (try? fm.contentsOfDirectory(atPath: mine.path))?.isEmpty == true { try? fm.removeItem(at: mine) }
     }
 
-    // stt-cli repeats its request until it hears a reply; the repeats carry the same id and are one request.
+    // stt-cli repeats its request until it hears a reply; the repeats carry the same id and are one request. Every reply
+    // carries the id of the request it answers, so a command hears only its own (two at once, or a stray poster).
     private var lastRequest: String?
+    private var askedID: String?
 
-    private func checkAsked(_ id: String?) {
-        guard id == nil || id != lastRequest else { return }
+    private func checkAsked(_ id: String) {
+        guard id != lastRequest else { return }
         lastRequest = id
         asked = true
+        askedID = id
         guard updater != nil else { return reply("Updates are off (Sparkle did not start).", "error") }
         guard updater.canCheckForUpdates else { return reply("An update is already being checked or installed; try again in a minute.", "error") }
         updater.checkForUpdates()
@@ -68,9 +71,9 @@ extension URLSessionConfiguration {
 
     // state: progress (more follows), current, installing, error.
     private func reply(_ message: String, _ state: String, version: String? = nil) {
-        guard asked else { return }
+        guard asked, let id = askedID else { return }
         if state != "progress" && state != "installing" { asked = false }
-        var info: [String: String] = ["message": message, "state": state]
+        var info: [String: String] = ["message": message, "state": state, "id": id]
         if let version { info["version"] = version }
         DistributedNotificationCenter.default().postNotificationName(sttUpdateReply, object: nil, userInfo: info, deliverImmediately: true)
     }

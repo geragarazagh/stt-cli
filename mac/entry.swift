@@ -26,10 +26,18 @@ import UniformTypeIdentifiers
 // MARK: microphone
 
 // A new engine for every recording: it picks up whatever input device is the system default right now.
+// During a call the other side is recorded too (call.swift): from the start when a call is on, or from the moment one
+// starts. A call that starts mid-recording reconfigures the microphone and stops the engine; it is started again and the
+// recording goes on in the same samples.
 final class Recorder {
     private var engine: AVAudioEngine?
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var started = Date()
+    private var other: AnyObject?   // SystemAudio, macOS 14.2+
+    private var watch: Timer?
+    private var changed: NSObjectProtocol?
+    var onCall: (() -> Void)?   // a call found while recording, so the sound the person hears is not left muted
 
     func start() throws {
         // A Mac with no microphone at all (a Mac mini or Studio with nothing plugged in): AVAudioEngine raises an exception
@@ -38,6 +46,14 @@ final class Recorder {
         var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
+        lock.lock(); samples = []; lock.unlock()
+        started = Date()
+        try open()
+        listenForCalls()
+    }
+
+    private func open() throws {
+        let noInput = NSError(domain: "STT", code: 1, userInfo: [NSLocalizedDescriptionKey: L("No microphone is connected.")])
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if var other = notBluetooth(), let unit = input.audioUnit {
@@ -46,7 +62,7 @@ final class Recorder {
         let from = input.outputFormat(forBus: 0)
         guard from.sampleRate > 0, from.channelCount > 0, let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: from, to: to) else { throw noInput }
-        samples = []
+        converter.downmix = true   // a microphone a call has reconfigured can come with several channels
         input.installTap(onBus: 0, bufferSize: 2048, format: from) { [weak self] buffer, _ in
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / from.sampleRate) + 16
             guard let out = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: capacity) else { return }
@@ -61,6 +77,48 @@ final class Recorder {
         engine.prepare()
         try engine.start()
         self.engine = engine
+        changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.reopen()
+        }
+    }
+
+    // The engine stopped because the microphone changed under it (a call began, a device came or went): a new one, the
+    // same samples. The time in between is lost, a fraction of a second.
+    private func reopen() {
+        guard let old = engine, !old.isRunning else { return }
+        close()
+        // The sound missed while the microphone was being changed is kept as silence, so what follows stays at its time
+        // (the other side of a call is laid at its own time; measured: 0.4-0.9 s each time a call's voice processing
+        // starts or ends).
+        lock.lock()
+        let due = Int(Date().timeIntervalSince(started) * 16000)
+        if samples.count < due { samples += [Float](repeating: 0, count: due - samples.count) }
+        lock.unlock()
+        try? open()
+        joinCall()
+    }
+
+    // Checked four times a second while recording: a call that begins after the key was pressed is recorded from then on,
+    // its first words included.
+    private func listenForCalls() {
+        joinCall()
+        watch = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.joinCall()
+        }
+    }
+
+    private func joinCall() {
+        guard other == nil, #available(macOS 14.2, *), inCall() else { return }
+        other = try? SystemAudio()
+        if other != nil { onCall?() }
+    }
+
+    private func close() {
+        if let changed { NotificationCenter.default.removeObserver(changed) }
+        changed = nil
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
     }
 
     // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
@@ -75,11 +133,13 @@ final class Recorder {
     }
 
     func stop() -> [Float] {
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
-        lock.lock(); defer { lock.unlock() }
-        return samples
+        watch?.invalidate()
+        watch = nil
+        close()
+        lock.lock(); let mic = samples; lock.unlock()
+        guard #available(macOS 14.2, *), let call = other as? SystemAudio else { return mic }
+        other = nil
+        return mixCall(mic, micStarted: started, call.stop(), otherStarted: call.started)
     }
 }
 
@@ -761,8 +821,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             report("STT has no access to the microphone", "System Settings > Privacy & Security > Microphone")
             return
         }
-        if isOn("pauseMedia") { media.stop() }
-        if isOn("mute") { mute.on() }
+        // In a call STT touches no sound at all (call.swift): no mute, no pause, so the call goes on as it was.
+        let call = inCall()
+        if isOn("pauseMedia") && !call { media.stop() }
+        if isOn("mute") && !call { mute.on() }
+        recorder.onCall = { [weak self] in self?.mute.off(); self?.media.forget() }
         do {
             try recorder.start()
             recording = true

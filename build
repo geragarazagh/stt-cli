@@ -8,7 +8,7 @@ cd "${0:A:h}"
 # It changes per release, not per build. VERSION and FEED override the two for the local silent-update test only.
 # The bundle id is the windowed STT's on purpose: its settings, models, history, iCloud store and permissions carry over,
 # and the cask keeps the two from being installed together (conflicts_with).
-version=${VERSION:-0.1} min=13.0 id=com.geragaraza.stt app=STT.app engine=0.4.1 name=STT
+version=${VERSION:-0.2} min=13.0 id=com.geragaraza.stt app=STT.app engine=0.4.1 name=STT
 feed=${FEED:-https://github.com/geragarazagh/stt-cli/releases/latest/download/appcast.xml}
 xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
 has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
@@ -70,7 +70,7 @@ for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
 done
 
 # Whole module, with the constant values Xcode's App Intents step reads (the Shortcuts actions of intents.swift).
-sources=(shared/*.swift mac/{entry,keys,media,updates,cli}.swift vendor/*.swift)
+sources=(shared/*.swift mac/{entry,call,keys,media,updates,cli}.swift vendor/*.swift)
 echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider"]' > $tmp/protocols.json
 swiftc -O -wmo -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
   -emit-const-values-path $tmp/STT.swiftconstvalues -Xfrontend -const-gather-protocols-file -Xfrontend $tmp/protocols.json \
@@ -172,6 +172,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>SUAllowsAutomaticUpdates</key><true/>
 <key>SUAutomaticallyUpdate</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Speech is turned into text on this Mac and goes nowhere.</string>
+<key>NSAudioCaptureUsageDescription</key><string>During a call, what the other side says is turned into text on this Mac with your words, and goes nowhere.</string>
 </dict></plist>
 PLIST
 
