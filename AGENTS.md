@@ -1,0 +1,28 @@
+# AGENTS.md — STT (CLI edition)
+
+Offline macOS dictation in plain Swift (AppKit, Core Data, `transcribe.cpp`) with no window: a hot key records, the text lands in the app in front, and every setting is a `stt-cli` command; Sparkle updates install silently. The windowed STT is a separate repo (geragarazagh/stt); this one is a copy of its source with the windows cut out (History, Settings, Dictionary, Files windows and the menu bar). The function code (`shared/`, the recorder, key tap and delivery in `mac/entry.swift`, `mac/media.swift`) is the same: a fix there goes into both. No Xcode project; `./build` compiles directly with `swiftc`.
+
+## Architecture
+
+- `shared/` — as in the windowed STT: engine (VAD, transcribe.cpp, prompt, filters, `printable()`), dictionary, iCloud store, history (Core Data), models, Shortcuts intents.
+- `mac/entry.swift` — `App` delegate: `AVAudioEngine` recorder, session `CGEventTap` hot key, delivery (Paste Text / Copy Text / `borrowClipboard`), model download and load, and `command(_:)`, which applies what `stt-cli` sends (settings, models, history). What the windowed app showed in an alert goes to `report()` (`mac/keys.swift`): stderr and the last problem `stt-cli status` prints.
+- `mac/keys.swift` — recording and cancel keys (`Keys`, Carbon fallback until Accessibility), key names and `parseShortcut`, the window's key checks, `startInBackgroundIfAtLogin`.
+- `mac/cli.swift` — `stt-cli`: the windowed edition's flags (`FILE`, `--srt`, `--toggle`, dictionary, `--list-*`, `--history`, `--status`, `--version`, same output) plus the windows' controls as commands (`status`, `login`, `start`, `stop`, `update`, `models`, `model`, `language`, `key`, `cancel-key`, the five switches, `keep`, `restore-words`, `restore-pairs`, `history …`); the `Control` per-user `0600` Unix socket with `LOCAL_PEERTOKEN` designated-requirement check and a 1 s read deadline.
+- `mac/updates.swift` — Sparkle 2.10.1 with a user driver that shows nothing: automatic download, installed through `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)` once STT is idle (no recording, recognition, download or model load); `stt-cli update` asks the running app over a distributed notification and prints its replies.
+
+## Build & Test
+
+- `./build` — ad-hoc signed `STT.app` (`-target arm64-apple-macos13.0`, LSUIElement). Full Xcode for Shortcuts metadata and `Assets.car` (required when `SIGN_ID` is set); a CLT-only ad hoc build was not tried. `VERSION=… FEED=… ./build` only for a local update test.
+- `TEST=1 ./build` — isolated `STT Test.app` (`com.geragaraza.stt.test`): own defaults, socket, folder. Delete it before a release (`signing/release` takes the first `*.app`). Started from an agent's shell it crashes on the microphone request at model load (TCC: the responsible program lacks the usage string); test the settings and history commands with no model chosen, or start it with `open`.
+- `tests/socket-deadline`, `tests/synced-dictionary` — unit tests (need no app). `tests/dictionary-command "STT Test.app"` — end-to-end against a running test copy.
+- Release: `~/.local/share/signing/release .` (Developer ID, notarised DMG, `appcast.xml` for `releases/latest/download/appcast.xml` of this repo). `STT.provisionprofile` (out of git) must lie beside `build` for the iCloud entitlement.
+
+## Invariants
+
+- **No window, ever**: no NSWindow, NSAlert or menu code; with no command it runs in the background; unknown `--flags` exit 1; a file opened with it is refused into the last problem (files go through `stt-cli FILE`). macOS's own permission dialogs are the only thing on screen.
+- **Same bundle id as the windowed STT** (`com.geragaraza.stt`): settings, models, history, iCloud store and permissions carry over; the two are alternatives (cask `conflicts_with`), never installed together.
+- **Settings never written for Sparkle**: automatic updates come from Info.plist only, so the windowed edition, sharing the defaults domain, stays asking.
+- **Settings change through the running app**, never by `defaults write`: the app holds them in memory and only it sends synced keys to iCloud with their time.
+- **Security**: every CLI mode refuses when it is its own responsible program (`answersForItself()`); the socket takes only this signed binary; every string to stdout or the pasteboard passes `printable()`.
+- **Offline**: network only for a model the person asked for (SHA-256 verified) and Sparkle.
+- **Not in /Applications**: installed where Spotlight does not index apps (Homebrew's Caskroom, `~/.local`), shown in Login Items by its name and icon.

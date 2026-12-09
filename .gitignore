@@ -1,0 +1,11 @@
+.DS_Store
+STT.app
+vendor/CTranscribe.framework
+vendor/Sparkle.framework
+*.dmg
+.release
+appcast.xml
+STT.provisionprofile
+
+# The test copy (build TEST=1)
+STT Test.app/

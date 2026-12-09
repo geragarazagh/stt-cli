@@ -1,0 +1,838 @@
+// The command line of STT's CLI edition, the only way to set it: there is no window. The app's own binary, run under the name
+// stt-cli (a symlink to STT.app/Contents/MacOS/STT; the cask links it so), or as STT with these arguments.
+//
+// The windowed STT's commands (github.com/geragarazagh/stt, 0.11+), the same here with the same output:
+//   stt-cli FILE...                              each file's text to standard output, with the model, language and dictionary set in the app
+//   stt-cli --srt FILE...                        the same as subtitles (SubRip)
+//   stt-cli --toggle                             starts or stops a recording in the running app, as its key does
+//   stt-cli --add-word WORD | --remove-word WORD | --add-pair HEARD WRITTEN | --remove-pair HEARD    the dictionary
+//   stt-cli --list-words [--json] | --list-pairs [--json]
+//   stt-cli --history [N] [--search Q] [--json]  recent dictations from History.sqlite
+//   stt-cli --status [--json]                    active model, language, running state, dictionary and history counts
+//   stt-cli --version
+//
+// The windows' controls, as commands (the CLI edition only; nothing the windows did not do):
+//   status [--json]                    --status plus every setting, Open at Login and what the running app knows
+//   login on|off, start, stop, update  Open at Login, Quit, Check for Updates… (as HoldQ's CLI edition)
+//   model [NAME | cancel | delete NAME], models [--json], language [CODE | auto | --list]
+//   key [KEY], cancel-key [KEY]        the Recording and Cancel Recording key buttons
+//   paste-text | copy-text | pause-media | mute-sound | subtitles [on|off]
+//   keep [never|1-day|7-days|30-days|1-year|forever] [--yes]      the History menu
+//   restore-words, restore-pairs       the Dictionary window's two Restore buttons
+//   history [N] [--search Q] [--json], history deleted [N] [--json], history delete|recover|erase ID..., history erase --all,
+//   history text ID TEXT, history again ID [MODEL]       the main window's list, Recently Deleted and actions
+// Settings go through the running app (the control socket below), as the dictionary commands do: the app holds them in
+// memory, and only it sends the synced ones to iCloud with their time. Reading needs no running app.
+//
+// Why stt-cli and not stt: a plain `stt` is taken on many Macs by speech tools of its own (the author's own Mac among them),
+// and Homebrew has an unrelated «sttr».
+//
+// Files are read and transcribed in this process, with the rights of whoever ran it, never through the app: a program that
+// can't read a file can't get its text this way. --toggle does go through the app, since the recording and the paste
+// belong to it; the app then records with its own microphone permission. So it asks two things first (security pass
+// 2026-11-10): the caller must be this same signed binary (the app checks the code signature of the other end of the
+// socket, so posting a notification or writing to the socket from elsewhere does nothing), and the program that ran it
+// must hold the microphone permission itself (macOS answers that for the responsible program, Terminal for a person
+// typing): a program the person never allowed the microphone can't record through STT.
+// The dictionary commands (2026-11-15, for agents that keep a person's dictionary) also go through the app and not into the
+// settings file: the running app would not see a `defaults write` until it relaunched, and the edit must reach its other
+// devices through iCloud with its time (store.swift), which only the signed app can do. The same signature check holds;
+// no microphone check, since a word in a list records nothing. Any program of the person's could already write the
+// settings file itself, so the socket gives none of them more than they had; the app checks every word as it checks a
+// value from iCloud.
+// Both hold only while someone else is the responsible program. Launched as an app (`open -n -a STT --args …`), as a launchd
+// job, or with responsibility disclaimed, this process answers for itself and would read files and use the microphone with
+// the app's own permissions (security pass 2026-11-10, both hunters): every command-line mode refuses to run then.
+
+import AppKit
+import AVFoundation
+import Security
+import ServiceManagement
+
+let cliName = "stt-cli"
+
+// Resolve the enclosing .app bundle even when invoked through a symlink (/opt/homebrew/bin/stt-cli -> STT.app/Contents/MacOS/STT).
+// Without this, Bundle.main points to /opt/homebrew/bin, bundleIdentifier is nil, and UserDefaults.standard reads the wrong domain.
+let cliAppBundle: Bundle = {
+    // executableURL, not argv[0]: run by name from PATH (the Homebrew symlink) argv[0] is the bare name, and the bundle
+    // three levels above it is the current folder's, not the app's (measured 2026-11-23: version 0, settings unread).
+    let real = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    let appURL = real.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return Bundle(url: appURL) ?? .main
+}()
+
+// Run from inside the bundle the process is the app itself: a suite named after its own id is refused (nil, and a
+// console line «will not work» on every run), and .standard is that domain already. Through a symlink Bundle.main has
+// no id, so the suite is what reaches the app's settings.
+private var cliDefaults: UserDefaults {
+    guard let id = cliAppBundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return .standard }
+    return UserDefaults(suiteName: id) ?? .standard
+}
+
+// The app's socket: in the user's own Darwin temp folder (0700, per user, via confstr so a shell or agent harness that
+// overrides TMPDIR still finds the running GUI app's socket), named by the bundle so a test build has its own.
+var controlPath: String {
+    var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let dir = confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count) > 0 ? String(cString: buf) : NSTemporaryDirectory()
+    let base = dir.hasSuffix("/") ? dir : dir + "/"
+    return base + (cliAppBundle.bundleIdentifier ?? "com.geragaraza.stt") + ".sock"
+}
+
+private func unixAddress(_ path: String) -> sockaddr_un {
+    var a = sockaddr_un()
+    a.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8.prefix(MemoryLayout.size(ofValue: a.sun_path) - 1))
+    withUnsafeMutableBytes(of: &a.sun_path) { dst in for (i, b) in bytes.enumerated() { dst[i] = b } }
+    return a
+}
+
+// True when macOS counts this process as its own responsible program (its permissions are STT's own). The lookup is libsystem's
+// responsibility_get_pid_responsible_for_pid, unexported in headers but present since macOS 10.14; without it, a parent of
+// launchd (a launch by LaunchServices or launchd) counts as the same.
+func answersForItself() -> Bool {
+    typealias Lookup = @convention(c) (pid_t) -> pid_t
+    let me = getpid()
+    if let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") {   // RTLD_DEFAULT
+        let r = unsafeBitCast(f, to: Lookup.self)(me)
+        if r > 0 { return r == me }
+    }
+    return getppid() == 1
+}
+
+private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\n").data(using: .utf8)!); exit(1) }
+
+// Called first in main: true when this run is the command line. A run under another name with no arguments prints the usage
+// instead of starting a second copy of the app.
+@MainActor func runCommandLine(_ args: [String]) -> Bool {
+    let named = URL(fileURLWithPath: args[0]).lastPathComponent != (cliAppBundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String ?? "STT")
+    let rest = Array(args.dropFirst())
+    let usage = """
+    Usage: \(cliName) [--srt] FILE...                              prints the text of each audio or video file
+           \(cliName) --toggle                                     starts or stops a recording in STT
+           \(cliName) --add-word WORD                              adds a name or term to STT's dictionary, spelled as it should be written
+           \(cliName) --remove-word WORD                           removes a word from STT's dictionary
+           \(cliName) --add-pair HEARD WRITTEN                     adds a replacement: what the model writes, and what to write instead
+           \(cliName) --remove-pair HEARD                          removes a replacement from STT's dictionary
+           \(cliName) --list-words [--json]                        prints every word in the dictionary
+           \(cliName) --list-pairs [--json]                        prints every replacement pair (heard<Tab>written)
+           \(cliName) --history [N] [--search QUERY] [--json]      prints recent dictations (default 20)
+           \(cliName) --status [--json]                            prints active model, language, running state and counts
+           \(cliName) --version                                    prints app version
+           \(cliName) status [--json]                             prints the above and every setting, Open at Login, permissions
+           \(cliName) login on|off                                turns Open at Login on or off
+           \(cliName) start | stop                                starts STT in the background / quits it
+           \(cliName) update                                      checks for an update now and installs it silently
+           \(cliName) models [--json]                             lists the models: size, downloaded, in use
+           \(cliName) model [NAME]                                prints the model, or uses NAME (downloading it first if needed)
+           \(cliName) model cancel | model delete NAME            cancels a download / deletes a downloaded model
+           \(cliName) language [CODE|auto|--list]                 prints, sets or lists the language
+           \(cliName) key [KEY] | cancel-key [KEY]                prints or sets the recording / cancel key (opt+cmd+space, cmd+esc)
+           \(cliName) paste-text|copy-text [on|off]               after recognition: paste into the app in front / leave on the clipboard
+           \(cliName) pause-media|mute-sound [on|off]             while recording: pause what plays / mute the sound
+           \(cliName) subtitles [on|off]                          also an .srt beside the text of a file (Shortcuts and the app)
+           \(cliName) keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
+           \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
+           \(cliName) history [N] [--search QUERY] [--json]       as --history
+           \(cliName) history deleted [N] [--json]                prints Recently Deleted (erased for ever after 30 days)
+           \(cliName) history delete|recover|erase ID...          to Recently Deleted / back / for ever (from Recently Deleted)
+           \(cliName) history erase --all                         empties Recently Deleted
+           \(cliName) history text ID TEXT                        replaces a recording's text
+           \(cliName) history again ID [MODEL]                    transcribes a recording again (with another downloaded model)
+    """
+    // Which mode, if any; the app itself (no arguments, or its own --login, --background, --pasteboard) goes on.
+    var run: (() -> Never)?
+    switch rest.first {
+    case "--toggle": run = rest.count == 1 ? { toggle() } : { fail(usage) }
+    case "--add-word": run = rest.count == 2 ? { ask(["add-word", rest[1]]) } : { fail(usage) }
+    case "--remove-word": run = rest.count == 2 ? { ask(["remove-word", rest[1]]) } : { fail(usage) }
+    case "--add-pair": run = rest.count == 3 ? { ask(["add-pair", rest[1], rest[2]]) } : { fail(usage) }
+    case "--remove-pair": run = rest.count == 2 ? { ask(["remove-pair", rest[1]]) } : { fail(usage) }
+    case "--list-words": run = { listWords(Array(rest.dropFirst()), usage: usage) }
+    case "--list-pairs": run = { listPairs(Array(rest.dropFirst()), usage: usage) }
+    case "--history": run = { listHistory(Array(rest.dropFirst()), usage: usage) }
+    case "--status": run = { printStatus(Array(rest.dropFirst()), usage: usage) }
+    case "--version", "-V":
+        let v = cliAppBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let n = cliAppBundle.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "STT"
+        print("\(n) \(v)"); exit(0)
+    case "--srt": run = { transcribeFromCommandLine(rest) }
+    case let c? where newCommands.contains(c): run = { newCommand(c, Array(rest.dropFirst()), usage: usage) }
+    case "--help", "-h": print(usage); exit(0)
+    case nil: if named { print(usage); exit(0) }
+    case let a? where !a.hasPrefix("-"):
+        // Under its own name STT takes a file only when it exists, so nothing a system passes at launch is read as one.
+        if named || FileManager.default.fileExists(atPath: a) { run = { transcribeFromCommandLine(rest) } }
+    // An unknown --word under its own name too (2026-11-15: `STT --version` started a second copy, which showed its window and
+    // took the running app's socket over). The app's own: --login, --background, --pasteboard; macOS's are one dash (-psn_…).
+    case let a?: if named || a.hasPrefix("--") && !["--login", "--background", "--pasteboard"].contains(a) { fail(usage) }
+    }
+    guard let run else { return false }
+    if answersForItself() {
+        fail("\(cliName) runs from a terminal or a script. Started as an app or a launchd job it would act with STT’s own permissions.")
+    }
+    run()
+    return false
+}
+
+private func printJSON(_ obj: Any) -> Never {
+    guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+          let text = String(data: data, encoding: .utf8) else { fail("Could not encode JSON.") }
+    print(text)
+    exit(0)
+}
+
+@MainActor private func listWords(_ args: [String], usage: String) -> Never {
+    let json = args == ["--json"]
+    guard args.isEmpty || json else { fail(usage) }
+    let raw = cliDefaults.stringArray(forKey: Words.wordsKey) ?? presetWords
+    let list = raw.map(printable)
+    if json { printJSON(list) }
+    for w in list { print(w) }
+    exit(0)
+}
+
+@MainActor private func listPairs(_ args: [String], usage: String) -> Never {
+    let json = args == ["--json"]
+    guard args.isEmpty || json else { fail(usage) }
+    let pairs: [(heard: String, written: String)]
+    if let stored = cliDefaults.array(forKey: Words.replacementsKey) as? [[String]] {
+        pairs = stored.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    } else {
+        pairs = presetPairs
+    }
+    let rows = pairs.map { (heard: printable($0.heard), written: printable($0.written)) }
+    if json { printJSON(rows.map { [$0.heard, $0.written] }) }
+    for r in rows { print("\(r.heard)\t\(r.written)") }
+    exit(0)
+}
+
+@MainActor private func listHistory(_ args: [String], usage: String) -> Never {
+    var limit = 20, query: String? = nil, json = false
+    var i = 0
+    while i < args.count {
+        switch args[i] {
+        case "--json": json = true; i += 1
+        case "--search":
+            guard i + 1 < args.count else { fail(usage) }
+            query = args[i + 1]; i += 2
+        default:
+            guard let n = Int(args[i]), n > 0, i == 0 else { fail(usage) }
+            limit = n; i += 1
+        }
+    }
+    var rows = History.shared.all()
+    if let q = query, !q.isEmpty {
+        rows = rows.filter { ($0.text ?? "").localizedCaseInsensitiveContains(q) }
+    }
+    let slice = Array(rows.prefix(limit))
+    let fmt = ISO8601DateFormatter()
+    if json {
+        let out: [[String: Any]] = slice.map { r in
+            var d: [String: Any] = [
+                "id": r.id?.uuidString ?? "",
+                "created": r.created.map { fmt.string(from: $0) } ?? "",
+                "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
+                "model": printable(r.model ?? ""),
+                "text": printable(r.text ?? ""),
+            ]
+            if let lang = r.language { d["language"] = printable(lang) }
+            if let audio = r.audioURL?.path { d["audio"] = audio }
+            return d
+        }
+        printJSON(out)
+    }
+    for r in slice {
+        let ts = r.created.map { fmt.string(from: $0) } ?? ""
+        let dur = String(format: "%.1fs", r.duration)
+        let text = printable(r.text ?? "").replacingOccurrences(of: "\n", with: " ")
+        print("\(ts)\t\(dur)\t\(text)")
+    }
+    exit(0)
+}
+
+private func isRunning() -> Bool {
+    guard let id = cliAppBundle.bundleIdentifier else { return false }
+    return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { $0.processIdentifier != getpid() }
+}
+
+@MainActor private func printStatus(_ args: [String], usage: String) -> Never {
+    let json = args == ["--json"]
+    guard args.isEmpty || json else { fail(usage) }
+    let version = cliAppBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    let activeId = cliDefaults.string(forKey: "model")
+    let active = models.first { $0.id == activeId && $0.isHere }?.id
+    let downloaded = models.filter(\.isHere).map(\.id)
+    let language = cliDefaults.string(forKey: "language") ?? "auto"
+    let keep = Keep(cliDefaults.string(forKey: Keep.key)).string
+    let running = isRunning()
+    let wordCount = (cliDefaults.stringArray(forKey: Words.wordsKey) ?? presetWords).count
+    let pairCount = (cliDefaults.array(forKey: Words.replacementsKey) as? [[String]])?.filter { $0.count == 2 }.count ?? presetPairs.count
+    let historyCount = History.shared.all().count
+    if json {
+        printJSON([
+            "version": version,
+            "running": running,
+            "model": active as Any,
+            "downloadedModels": downloaded,
+            "language": language,
+            "historyKeep": keep,
+            "words": wordCount,
+            "pairs": pairCount,
+            "historyCount": historyCount,
+            "modelsDir": modelsFolder.path,
+            "historyDir": historyFolder.path,
+        ])
+    }
+    print("version: \(version)")
+    print("running: \(running ? "yes" : "no")")
+    print("model: \(active ?? "none")")
+    print("downloaded: \(downloaded.isEmpty ? "none" : downloaded.joined(separator: ", "))")
+    print("language: \(language)")
+    print("historyKeep: \(keep)")
+    print("dictionary: \(wordCount) words, \(pairCount) pairs")
+    print("history: \(historyCount) recordings")
+    exit(0)
+}
+
+// An engine in this process with the language and the dictionary as the app has them.
+@MainActor private func cliEngine(_ m: ASRModel) -> Engine {
+    let e = Engine()
+    do { try e.load(path: m.path.path, vadPath: cliAppBundle.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) } catch { fail("\(m.title): \(error)") }
+    let all = cliDefaults.stringArray(forKey: Words.wordsKey) ?? presetWords, preset = Set(presetWords.map { $0.lowercased() })
+    e.ownWords = all.filter { !preset.contains($0.lowercased()) }
+    e.builtIn = all.filter { preset.contains($0.lowercased()) }
+    if let stored = cliDefaults.array(forKey: Words.replacementsKey) as? [[String]] {
+        e.pairs = stored.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
+    } else {
+        e.pairs = presetPairs
+    }
+    if let code = cliDefaults.string(forKey: "language"), m.languages.contains(code) { e.forced = code }
+    return e
+}
+
+@MainActor private func transcribeFromCommandLine(_ rest: [String]) -> Never {
+    let subtitles = rest.first == "--srt"
+    let paths = subtitles ? Array(rest.dropFirst()) : rest
+    guard !paths.isEmpty else { fail("No file given.") }
+    guard let m = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) ?? models.first(where: { $0.isHere })
+    else { fail("No model: choose one first: \(cliName) model whisper") }
+    let e = cliEngine(m)
+    var failed = false
+    for (i, path) in paths.enumerated() {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            failed = true; FileHandle.standardError.write("\(path): No such file or no permission to read it\n".data(using: .utf8)!); continue
+        }
+        do {
+            let r = try e.transcribeTimed(try readMedia(url))
+            if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
+            print(subtitles ? srt(r.cues) : r.text)
+            fflush(stdout)   // in order with the errors on standard error
+        } catch Failure.noSound {
+            failed = true; FileHandle.standardError.write("\(path): Can’t read sound from this file\n".data(using: .utf8)!)
+        } catch {
+            failed = true; FileHandle.standardError.write("\(path): \(error.localizedDescription)\n".data(using: .utf8)!)
+        }
+    }
+    e.release()
+    exit(failed ? 1 : 0)
+}
+
+private func toggle() -> Never {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized: break
+    case .notDetermined:
+        let done = DispatchSemaphore(value: 0)
+        var granted = false
+        AVCaptureDevice.requestAccess(for: .audio) { granted = $0; done.signal() }
+        if done.wait(timeout: .now() + 120) == .timedOut || !granted { fail("No access to the microphone for the program that ran \(cliName).") }
+    default: fail("No access to the microphone for the program that ran \(cliName). It is given in System Settings > Privacy & Security > Microphone.")
+    }
+    send("toggle\n")
+}
+
+// What one command may weigh: a recording's text for `history text` and `history again` (a long dictation is tens of KB;
+// the windowed STT's 4 KB was for one word). The app reads it within its 1 s deadline all the same.
+let commandLimit = 256 * 1024
+
+// A command for the running app, as one line of JSON: the words may hold any character but a newline, and the app refuses those.
+private func ask(_ command: [String]) -> Never {
+    guard let data = try? JSONSerialization.data(withJSONObject: command), data.count < commandLimit else { fail("Too long.") }
+    send(String(decoding: data, as: UTF8.self) + "\n", edit: true)
+}
+
+// The answer: "ok", or "ok " and what was done (printed), or an error (printed on standard error, exit 1).
+private func send(_ line: String, edit: Bool = false) -> Never {
+    // An agent starts it without a window: stt-cli start
+    guard let text = request(line) else { fail("STT is not running.") }
+    if text == "ok" { exit(0) }
+    if text.hasPrefix("ok ") { print(text.dropFirst(3)); exit(0) }
+    fail(text.isEmpty ? "STT did not answer." : text)
+}
+
+// One line to the running app and its answer, through printable() like any text STT hands on (engine.swift): the answer
+// repeats the word it was given, and goes to a terminal or an agent's log. nil: STT is not running.
+func request(_ line: String) -> String? {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { fail("socket: \(String(cString: strerror(errno)))") }
+    var a = unixAddress(controlPath)
+    let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
+    guard ok else { close(fd); return nil }
+    _ = line.withCString { write(fd, $0, strlen($0)) }
+    let answer = readSocket(fd, limit: 16384, seconds: 10, toNewline: false)
+    close(fd)
+    return printable(String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+// BEGIN readSocket (tests/socket-deadline compiles this block on its own)
+// Reads up to `limit` bytes, to the end of the stream or (toNewline) the first newline, within `seconds` IN ALL: a timeout
+// per read alone (SO_RCVTIMEO, what this was before security pass 4) lets a sender that trickles a byte a little under
+// the timeout hold the reader as long as it likes, and on the app's side the reader is the main thread with the key tap.
+func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Data {
+    let end = DispatchTime.now().uptimeNanoseconds + UInt64(seconds * 1e9)
+    var data = Data(), buf = [UInt8](repeating: 0, count: 1024)
+    while data.count < limit, !(toNewline && data.last == 10) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < end else { break }
+        let left = end - now
+        // Never 0 and 0: that timeval means no timeout at all.
+        var t = timeval(tv_sec: Int(left / 1_000_000_000), tv_usec: Int32(max(1, (left % 1_000_000_000) / 1000)))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, socklen_t(MemoryLayout<timeval>.size))
+        let n = read(fd, &buf, min(buf.count, limit - data.count))
+        if n <= 0 { break }
+        data.append(contentsOf: buf[0..<n])
+    }
+    return data
+}
+// END readSocket
+
+// The app's side: one command per connection, taken only from this same binary, signed as the app is.
+@MainActor final class Control {
+    private var fd: Int32 = -1
+    private var source: DispatchSourceRead?
+    private var requirement: SecRequirement?
+    private var inode: ino_t = 0
+    var toggle: () -> String = { "ok" }   // the answer: "ok" or an error to print
+    var edit: ([String]) -> String = { _ in "Unknown command." }   // a dictionary command: "ok …" or an error
+
+    func start() {
+        var me: SecCode?, staticMe: SecStaticCode?, req: SecRequirement?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &staticMe) == errSecSuccess, let staticMe,
+              SecCodeCopyDesignatedRequirement(staticMe, [], &req) == errSecSuccess else { return }
+        requirement = req
+        let path = controlPath
+        unlink(path)   // a socket left by a crash; a second copy of the same app takes it over
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return }
+        var a = unixAddress(path)
+        let bound = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
+        var st = stat()
+        guard bound, chmod(path, 0o600) == 0, listen(fd, 4) == 0, lstat(path, &st) == 0 else { close(fd); fd = -1; unlink(path); return }
+        inode = st.st_ino
+        let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.accept() } }
+        s.resume()
+        source = s
+    }
+
+    func stop() {
+        source?.cancel(); source = nil
+        // Only our own socket: another copy of the app may have taken the path over since.
+        var st = stat()
+        if fd >= 0 { close(fd); fd = -1; if lstat(controlPath, &st) == 0, st.st_ino == inode { unlink(controlPath) } }
+    }
+
+    private func accept() {
+        let c = Darwin.accept(fd, nil, nil)
+        guard c >= 0 else { return }
+        defer { close(c) }
+        // Prevent SIGPIPE from killing the running app if a peer disconnects before reading the reply.
+        var noSigPipe: Int32 = 1
+        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        // The peer is checked before anything is read, so a stranger can't hold the main thread (and the key tap on it).
+        guard trusted(c) else { _ = "Refused: not \(cliName).\n".withCString { write(c, $0, strlen($0)) }; return }
+        // One line, at most commandLimit, read within a second in all, so a slow sender holds nothing for long.
+        let line = readSocket(c, limit: commandLimit, seconds: 1, toNewline: true)
+        let reply: String
+        if line == Data("toggle\n".utf8) { reply = toggle() }
+        else if line.last == 10, let words = (try? JSONSerialization.jsonObject(with: line)) as? [String], !words.isEmpty { reply = edit(words) }
+        else { reply = "Unknown command." }
+        _ = (reply + "\n").withCString { write(c, $0, strlen($0)) }
+    }
+
+    // The other end must be this app's own code: its audit token, checked against the app's designated requirement.
+    private func trusted(_ c: Int32) -> Bool {
+        var token = audit_token_t(), size = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(c, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0, let requirement else { return false }
+        let data = withUnsafeBytes(of: &token) { Data($0) }
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: data] as CFDictionary, [], &code) == errSecSuccess, let code else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+}
+
+// MARK: the CLI edition's commands: the windows' controls
+
+
+let newCommands: Set<String> = ["status", "login", "start", "stop", "update", "models", "model", "language", "key", "cancel-key",
+                                "paste-text", "copy-text", "pause-media", "mute-sound", "subtitles", "keep", "restore-words",
+                                "restore-pairs", "history"]
+
+// Distributed notifications between stt-cli update and the running app (updates.swift answers them).
+let sttUpdateRequest = Notification.Name("com.geragaraza.stt.cli.update")
+let sttUpdateReply = Notification.Name("com.geragaraza.stt.cli.update.reply")
+
+private var cliID: String { cliAppBundle.bundleIdentifier ?? "com.geragaraza.stt" }
+private var cliVersion: String { cliAppBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+private var loginService: SMAppService { SMAppService.agent(plistName: "\(cliID).login.plist") }
+
+// A command for the running app; its "ok …" answer printed. Not running: said with the way to start it.
+private func say(_ command: [String]) -> Never {
+    guard let data = try? JSONSerialization.data(withJSONObject: command), data.count < commandLimit else { fail("Too long.") }
+    guard let text = request(String(decoding: data, as: UTF8.self) + "\n") else { fail("STT is not running: \(cliName) start") }
+    if text == "ok" { exit(0) }
+    if text.hasPrefix("ok ") { print(text.dropFirst(3)); exit(0) }
+    fail(text.isEmpty ? "STT did not answer." : text)
+}
+
+// The running app's own state (permissions, a recording, a download, the last problem), or nil when it is not running.
+private func appState() -> [String: Any]? {
+    guard let data = try? JSONSerialization.data(withJSONObject: ["state"]),
+          let text = request(String(decoding: data, as: UTF8.self) + "\n"), text.hasPrefix("ok ") else { return nil }
+    return (try? JSONSerialization.jsonObject(with: Data(text.dropFirst(3).utf8))) as? [String: Any]
+}
+
+private func others() -> [NSRunningApplication] {
+    NSRunningApplication.runningApplications(withBundleIdentifier: cliID).filter { $0.processIdentifier != getpid() }
+}
+
+// `open -g`: started by LaunchServices like a double-click, so it is a normal app process, not a child of this one.
+private func openApp() {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = ["-g", cliAppBundle.bundlePath, "--args", "--background"]
+    try? p.run()
+    p.waitUntilExit()
+}
+
+// Runs the main run loop until `done` or the time is up; true when done.
+@MainActor private func wait(_ seconds: Double, _ done: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if done() { return true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+    return done()
+}
+
+private func onOff(_ key: String, _ standard: Bool) -> Bool { cliDefaults.object(forKey: key) as? Bool ?? standard }
+
+private func storedKey(_ k: String, _ m: String, _ standard: Shortcut) -> Shortcut {
+    cliDefaults.object(forKey: k) == nil ? standard : Shortcut(key: cliDefaults.integer(forKey: k), mods: cliDefaults.integer(forKey: m))
+}
+
+// The History menu's scale (KeepMenu, shared/history.swift) by words a terminal takes.
+let keepWords: [(word: String, keep: Keep)] = [("never", .never), ("1-day", .days(1)), ("7-days", .days(7)),
+                                                       ("30-days", .days(30)), ("1-year", .days(365)), ("forever", .all)]
+func keepWord(_ k: Keep) -> String {
+    if let w = keepWords.first(where: { $0.keep == k })?.word { return w }
+    if case .last(let n) = k { return "last-\(n)" }
+    return k.string
+}
+
+private func modelNamed(_ name: String) -> ASRModel? {
+    let n = name.lowercased()
+    return models.first { $0.id.lowercased() == n || $0.title.lowercased() == n }
+}
+
+@MainActor func newCommand(_ cmd: String, _ tail: [String], usage: String) -> Never {
+    switch cmd {
+    case "status":
+        let json = tail == ["--json"]
+        guard tail.isEmpty || json else { fail(usage) }
+        fullStatus(json: json)
+    case "login":
+        guard tail.count == 1, let on = ["on": true, "off": false][tail[0]] else { fail(usage) }
+        do {
+            if on {
+                if loginService.status == .requiresApproval {
+                    fail("Open at Login waits for approval: System Settings > General > Login Items & Extensions, turn STT on.")
+                }
+                try loginService.register()
+            } else if loginService.status != .notRegistered {
+                try loginService.unregister()
+            }
+        } catch {
+            fail("Open at Login could not be turned \(on ? "on" : "off"): \(error.localizedDescription)")
+        }
+        let now = loginService.status == .enabled
+        guard now == on else { fail("Open at Login is still \(now ? "on" : "off").") }
+        print("openAtLogin: \(on ? "yes" : "no")"); exit(0)
+    case "start":
+        guard tail.isEmpty else { fail(usage) }
+        if others().isEmpty { openApp() }
+        guard wait(10, { !others().isEmpty }) else { fail("STT did not start.") }
+        print("running: yes"); exit(0)
+    case "stop":
+        guard tail.isEmpty else { fail(usage) }
+        others().forEach { $0.terminate() }
+        if !wait(5, { others().isEmpty }) { others().forEach { $0.forceTerminate() } }
+        guard wait(5, { others().isEmpty }) else { fail("STT did not quit.") }
+        print("running: no"); exit(0)
+    case "update":
+        guard tail.isEmpty else { fail(usage) }
+        update()
+    case "models":
+        let json = tail == ["--json"]
+        guard tail.isEmpty || json else { fail(usage) }
+        let inUse = cliDefaults.string(forKey: "model")
+        let rows = models.map { m -> [String: Any] in
+            ["name": m.title.lowercased(), "id": m.id, "bytes": m.size, "downloaded": m.isHere, "inUse": m.id == inUse && m.isHere]
+        }
+        if json { printJSON(rows) }
+        for m in models {
+            print([m.title.lowercased(), sizeText(m.size), m.isHere ? "downloaded" : nil, m.id == inUse && m.isHere ? "in use" : nil]
+                .compactMap { $0 }.joined(separator: "\t"))
+        }
+        exit(0)
+    case "model":
+        switch tail.count {
+        case 0:
+            let m = models.first { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }
+            print(m?.title.lowercased() ?? "none"); exit(0)
+        case 1 where tail[0] == "cancel": say(["model-cancel"])
+        case 1: useModel(tail[0])
+        case 2 where tail[0] == "delete": say(["model-delete", tail[1]])
+        default: fail(usage)
+        }
+    case "language":
+        switch tail.first {
+        case nil:
+            print(cliDefaults.string(forKey: "language") ?? "auto"); exit(0)
+        case "--list"?:
+            guard tail.count == 1 else { fail(usage) }
+            let m = models.first { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }
+            guard let m else { fail("No model: the languages depend on it. \(cliName) model whisper") }
+            if m.languages.isEmpty { print("auto\t\(m.title) detects the language itself"); exit(0) }
+            let en = Locale(identifier: "en")
+            print("auto\tAutomatic")
+            for code in m.languages {
+                print("\(code)\t\(en.localizedString(forLanguageCode: code == "jw" ? "jv" : code) ?? code)")
+            }
+            exit(0)
+        case let code? where tail.count == 1: say(["language", code])
+        default: fail(usage)
+        }
+    case "key", "cancel-key":
+        let cancel = cmd == "cancel-key"
+        if tail.isEmpty {
+            print(title(cancel ? storedKey("cancelKey", "cancelMods", defaultCancel) : storedKey("key", "mods", defaultShortcut))); exit(0)
+        }
+        // «opt+cmd+space» or «opt cmd space»: the words are one key.
+        say([cmd, tail.joined(separator: "+")])
+    case "paste-text", "copy-text", "pause-media", "mute-sound", "subtitles":
+        guard let s = App.switches[cmd] else { fail(usage) }
+        if tail.isEmpty { print(onOff(s.key, s.standard) ? "on" : "off"); exit(0) }
+        guard tail.count == 1, ["on", "off"].contains(tail[0]) else { fail(usage) }
+        say(["switch", cmd, tail[0]])
+    case "keep":
+        if tail.isEmpty { print(keepWord(Keep(cliDefaults.string(forKey: Keep.key)))); exit(0) }
+        let yes = tail.contains("--yes"), words = tail.filter { $0 != "--yes" }
+        guard words.count == 1, let k = keepWords.first(where: { $0.word == words[0] })?.keep else { fail(usage) }
+        say(["keep", k.string, yes ? "yes" : "no"])
+    case "restore-words", "restore-pairs":
+        guard tail.isEmpty else { fail(usage) }
+        say([cmd])
+    case "history":
+        historyCommand(tail, usage: usage)
+    default:
+        fail(usage)
+    }
+}
+
+// --status's lines, then every setting the windows had, Open at Login, and what only the running app knows.
+@MainActor private func fullStatus(json: Bool) -> Never {
+    let activeId = cliDefaults.string(forKey: "model")
+    let active = models.first { $0.id == activeId && $0.isHere }?.id
+    let downloaded = models.filter(\.isHere).map(\.id)
+    let language = cliDefaults.string(forKey: "language") ?? "auto"
+    let keep = Keep(cliDefaults.string(forKey: Keep.key))
+    let state = appState()
+    let wordCount = (cliDefaults.stringArray(forKey: Words.wordsKey) ?? presetWords).count
+    let pairCount = (cliDefaults.array(forKey: Words.replacementsKey) as? [[String]])?.filter { $0.count == 2 }.count ?? presetPairs.count
+    let historyCount = History.shared.all().count
+    let key = title(storedKey("key", "mods", defaultShortcut)), cancel = title(storedKey("cancelKey", "cancelMods", defaultCancel))
+    let switches = App.switches.keys.sorted().map { ($0, onOff(App.switches[$0]!.key, App.switches[$0]!.standard)) }
+    let login = loginService.status == .enabled
+    if json {
+        var d: [String: Any] = [
+            "version": cliVersion, "running": state != nil, "model": active as Any, "downloadedModels": downloaded,
+            "language": language, "historyKeep": keep.string, "words": wordCount, "pairs": pairCount,
+            "historyCount": historyCount, "modelsDir": modelsFolder.path, "historyDir": historyFolder.path,
+            "key": key, "cancelKey": cancel, "keep": keepWord(keep), "openAtLogin": login,
+        ]
+        for (name, on) in switches { d[name] = on }
+        if let state { d["app"] = state }
+        printJSON(d)
+    }
+    print("version: \(cliVersion)")
+    print("running: \(state != nil ? "yes" : "no")")
+    print("model: \(active ?? "none")")
+    print("downloaded: \(downloaded.isEmpty ? "none" : downloaded.joined(separator: ", "))")
+    print("language: \(language)")
+    print("historyKeep: \(keep.string)")
+    print("dictionary: \(wordCount) words, \(pairCount) pairs")
+    print("history: \(historyCount) recordings")
+    print("key: \(key)")
+    print("cancelKey: \(cancel)")
+    for (name, on) in switches { print("\(name): \(on ? "on" : "off")") }
+    print("openAtLogin: \(login ? "yes" : "no")")
+    if let state {
+        for k in state.keys.sorted() {
+            let v = state[k]!
+            print("\(k): \((v as? Bool).map { $0 ? "yes" : "no" } ?? "\(v)")")
+        }
+    }
+    exit(0)
+}
+
+// The model menu: a downloaded one is used at once; another downloads in the app first (as the window did), and the
+// command waits for it, its progress on standard error. ^C cancels the download, as the window's Cancel.
+@MainActor private func useModel(_ name: String) -> Never {
+    guard let m = modelNamed(name) else { fail("No model «\(name)»: \(models.map { $0.title.lowercased() }.joined(separator: ", ")).") }
+    guard let data = try? JSONSerialization.data(withJSONObject: ["model", m.id]),
+          let text = request(String(decoding: data, as: UTF8.self) + "\n") else { fail("STT is not running: \(cliName) start") }
+    guard text.hasPrefix("ok ") else { fail(text) }
+    guard text.hasPrefix("ok downloading") else { print(text.dropFirst(3)); exit(0) }
+    FileHandle.standardError.write(Data("Downloading \(m.title) (\(sizeText(m.size)))…\n".utf8))
+    signal(SIGINT, SIG_IGN)
+    let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    interrupt.setEventHandler {
+        _ = request("[\"model-cancel\"]\n")
+        FileHandle.standardError.write(Data("\nCancelled.\n".utf8))
+        exit(130)
+    }
+    interrupt.resume()
+    var shown = -10
+    while true {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        guard let s = appState() else { fail("STT quit during the download.") }
+        if s["downloading"] as? String == m.id {
+            let p = Int(((s["downloadProgress"] as? Double) ?? 0) * 100)
+            if p / 10 != shown / 10 { FileHandle.standardError.write(Data("\(p)%\n".utf8)); shown = p }
+            continue
+        }
+        if m.isHere && cliDefaults.string(forKey: "model") == m.id { print("model: \(m.title.lowercased())"); exit(0) }
+        fail((s["lastProblem"] as? String) ?? "The download of \(m.title) stopped.")
+    }
+}
+
+// The main window's list and Recently Deleted. Reading goes straight to History.sqlite as --history does; changes go
+// through the running app, which owns the store while it runs.
+@MainActor private func historyCommand(_ tail: [String], usage: String) -> Never {
+    switch tail.first {
+    case nil, "--json"?, "--search"?: listHistory(tail, usage: usage)
+    case let n? where Int(n) != nil: listHistory(tail, usage: usage)
+    case "deleted"?:
+        var args = Array(tail.dropFirst()), limit = 1000
+        let json = args.contains("--json"); args.removeAll { $0 == "--json" }
+        if let n = args.first { guard args.count == 1, let v = Int(n), v > 0 else { fail(usage) }; limit = v }
+        let fmt = ISO8601DateFormatter()
+        let rows = Array(History.shared.trash().prefix(limit))
+        if json {
+            printJSON(rows.map { r -> [String: Any] in
+                ["id": r.id?.uuidString ?? "", "created": r.created.map { fmt.string(from: $0) } ?? "",
+                 "deleted": r.removed.map { fmt.string(from: $0) } ?? "", "daysLeft": History.daysLeft(r),
+                 "text": printable(r.text ?? "")]
+            })
+        }
+        for r in rows {
+            print("\(r.id?.uuidString ?? "")\t\(History.daysLeft(r)) days left\t\(printable(r.text ?? "").replacingOccurrences(of: "\n", with: " "))")
+        }
+        exit(0)
+    case "delete"?, "recover"?:
+        guard tail.count >= 2 else { fail(usage) }
+        say(["history"] + tail)
+    case "erase"?:
+        if tail == ["erase", "--all"] { say(["history", "erase-deleted", "all"]) }
+        guard tail.count >= 2, !tail.contains("--all") else { fail(usage) }
+        say(["history"] + tail)
+    case "text"?:
+        guard tail.count == 3 else { fail(usage) }
+        say(["history", "text", tail[1], tail[2]])
+    case "again"?:
+        guard tail.count == 2 || tail.count == 3 else { fail(usage) }
+        again(tail[1], tail.count == 3 ? tail[2] : nil)
+    default:
+        fail(usage)
+    }
+}
+
+// Transcribe Again: with the model in use or another downloaded one, in this process (the app's own model stays loaded
+// for the person's dictation); the app then puts the text and the model into the record.
+@MainActor private func again(_ id: String, _ modelName: String?) -> Never {
+    guard appState() != nil else { fail("STT is not running: \(cliName) start") }
+    let want = id.uppercased()
+    let hits = (History.shared.all() + History.shared.trash()).filter { $0.id?.uuidString.hasPrefix(want) == true }
+    guard want.count >= 8, hits.count == 1, let r = hits.first else { fail(hits.count > 1 ? "More than one recording starts with \(id)." : "No recording \(id).") }
+    guard let audio = r.audioURL else { fail("Recording \(id) has no audio on this Mac.") }
+    let m: ASRModel
+    if let modelName {
+        guard let x = modelNamed(modelName) else { fail("No model «\(modelName)».") }
+        guard x.isHere else { fail("\(x.title) is not downloaded: \(cliName) model \(x.title.lowercased())") }
+        m = x
+    } else {
+        guard let x = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) else { fail("No model: \(cliName) model whisper") }
+        m = x
+    }
+    let e = cliEngine(m)
+    let text: String
+    do { text = try e.transcribe(try readMedia(audio)) } catch { fail("Transcription failed: \(error)") }
+    e.release()
+    guard !text.isEmpty else { fail("No speech found") }
+    say(["history", "again", r.id?.uuidString ?? id, m.id, text])
+}
+
+// The running app owns its updater (one Sparkle per app, and the install replaces the bundle it runs from), so the check
+// is asked of it; its replies are printed as they come. An installed update restarts STT by itself.
+@MainActor private func update() -> Never {
+    guard !others().isEmpty else { fail("STT is not running; start it first: \(cliName) start") }
+    let before = cliVersion
+    let center = DistributedNotificationCenter.default()
+    var finished = false, heard = false, failed = false, installing: String?
+    let token = center.addObserver(forName: sttUpdateReply, object: nil, queue: .main) { n in
+        let text = n.userInfo?["message"] as? String ?? ""
+        let state = n.userInfo?["state"] as? String ?? ""
+        MainActor.assumeIsolated {
+            print(text)
+            heard = true
+            if state == "installing" { installing = n.userInfo?["version"] as? String }
+            if state == "error" { failed = true }
+            if state != "progress" { finished = true }
+        }
+    }
+    // Sent again every second until the first reply: an app just started may not listen yet (HoldQ's CLI edition, measured
+    // 2026-12-09). The id makes the repeats one request for the app.
+    let request = ["id": UUID().uuidString]
+    var sent = Date.distantPast
+    let answered = wait(180) {
+        if !heard && Date().timeIntervalSince(sent) >= 1 {
+            center.postNotificationName(sttUpdateRequest, object: nil, userInfo: request, deliverImmediately: true)
+            sent = Date()
+        }
+        return finished
+    }
+    center.removeObserver(token)
+    guard answered else { fail("No answer from STT in 3 minutes.") }
+    if failed { exit(1) }
+    guard let installing else { exit(0) }
+    // The bundle on disk carries the new version and a new process runs from it. STT waits for a dictation to end first.
+    let plist = cliAppBundle.bundleURL.appendingPathComponent("Contents/Info.plist")
+    let updated = wait(300) {
+        let v = (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String) ?? before
+        return v != before && !others().isEmpty
+    }
+    guard updated else { fail("The update to \(installing) did not finish in 5 minutes.") }
+    print("Updated to \(installing); running.")
+    exit(0)
+}

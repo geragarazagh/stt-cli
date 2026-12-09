@@ -1,0 +1,78 @@
+---
+name: stt-cli
+description: "Sets up and drives STT's CLI edition (offline Mac dictation with no window) via stt-cli: transcribes audio or video files, toggles dictation, sets the model, language, keys and switches, keeps the dictionary and history, Open at Login, silent updates. Use when installing, configuring or inspecting STT CLI, transcribing local media, fixing recurring dictation mishearings, or searching past dictations."
+license: MIT
+compatibility: "Apple silicon Mac with STT's CLI edition installed (brew install geragarazagh/tap/stt-cli)."
+---
+
+# STT (CLI edition)
+
+STT turns speech into text on the Mac: a key starts recording, the same key stops it, and the text is pasted where the cursor is. The CLI edition has no window: every setting is a `stt-cli` command, updates install themselves, and the system shows it as «STT» with its icon. The windowed STT (`brew install geragarazagh/tap/stt`) is the same app with windows; only one of the two is installed at a time.
+
+## Locate the CLI
+
+```sh
+stt-cli --help
+```
+
+If it is missing, install with `brew install geragarazagh/tap/stt-cli`. If `--help` lacks `status`, `model` and `login`, this is the windowed STT's smaller command line. Never invent a transcript.
+
+## Set it up once
+
+```sh
+stt-cli start               # runs in the background, nothing on screen
+stt-cli model whisper       # downloads Whisper (886 MB) and uses it; macOS then asks for Microphone and Accessibility
+stt-cli login on            # Open at Login; shows as «STT» in System Settings > General > Login Items
+stt-cli status              # everything below, plus permissions and the last problem
+```
+
+Grants: System Settings > Privacy & Security > Microphone (recording) and Accessibility (the default key ⌥⌘Space and pasting). Without Accessibility the text stays on the clipboard. What the windowed app showed in an alert (no microphone, a password field in front, a failed recognition) is `lastProblem` in `stt-cli status`.
+
+## Settings
+
+- `stt-cli models [--json]`; `stt-cli model [whisper|parakeet]` (downloads first if needed, waits, ^C cancels); `stt-cli model cancel`; `stt-cli model delete NAME`.
+- `stt-cli language [CODE|auto]`, `stt-cli language --list` (the model's languages; Parakeet detects the language itself).
+- `stt-cli key [KEY]`, `stt-cli cancel-key [KEY]`: for example `opt+cmd+space`, `cmd+esc`, `ctrl+f5`; the key needs ⌘, ⌥ or ⌃ (F-keys alone are fine; the cancel key may be plain `esc`).
+- `stt-cli paste-text|copy-text|pause-media|mute-sound|subtitles [on|off]`.
+- `stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]`: how long history is kept; a choice that deletes recordings says how many and needs `--yes`.
+- `stt-cli start`, `stt-cli stop`, `stt-cli login on|off`, `stt-cli update` (also checks daily by itself), `stt-cli --version`.
+
+Settings change only through the running app (start it first); never `defaults write`. Language, dictionary, subtitles and keep sync between the person's Macs through iCloud.
+
+## Transcribe and dictate
+
+```sh
+stt-cli path/to/audio.m4a                 # text to stdout, with the model, language and dictionary set
+stt-cli --srt path/to/video.mp4 > video.srt
+stt-cli --toggle                          # starts or stops a recording, as the key does
+```
+
+## Dictionary
+
+```sh
+stt-cli --list-words; stt-cli --list-pairs
+stt-cli --add-word "Cloudflare"; stt-cli --add-pair "клаудфлер" "Cloudflare"
+stt-cli --remove-word "OldTerm"; stt-cli --remove-pair "oldheard"
+stt-cli restore-words; stt-cli restore-pairs   # bring back removed built-in entries
+```
+
+- Words feed Whisper's prompt: keep the personal list short (about 10-30 frequent names). Parakeet ignores words and uses replacements only.
+- Replacements run after recognition on every model and match Russian and Ukrainian case endings on Cyrillic heard forms.
+- Never add a heard form that is also an ordinary word (`тему`, `сигнал`). Check `--list-pairs` before adding.
+
+## History
+
+```sh
+stt-cli history 20 [--search QUERY] [--json]   # same as --history; ids in --json
+stt-cli history deleted [--json]               # Recently Deleted, erased after 30 days
+stt-cli history delete ID...                   # to Recently Deleted (an id or its first 8+ characters)
+stt-cli history recover ID...
+stt-cli history erase ID... | history erase --all   # for ever, from Recently Deleted only
+stt-cli history text ID "new text"
+stt-cli history again ID [whisper|parakeet]    # transcribe the kept audio again
+```
+
+## Storage and source
+
+- Models: `~/Library/Application Support/STT/models/`; history: `~/Library/Application Support/STT/History/` (`History.sqlite`, `<uuid>.m4a`); settings: `defaults read com.geragaraza.stt` (read only).
+- Source: `https://github.com/geragarazagh/stt-cli`; read `AGENTS.md`, edit, `./build` (needs full Xcode for a signed build).

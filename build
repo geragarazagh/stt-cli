@@ -1,0 +1,224 @@
+#!/bin/zsh
+# Builds STT.app, the CLI edition (no window; github.com/geragarazagh/stt-cli), in this folder from shared/ and mac/.
+# Full Xcode in /Applications is used for Shortcuts metadata and Icon Composer (required for Developer ID signed builds);
+# with Command Line Tools alone an ad hoc build skips both (not tried since the windows, whose SwiftUI macros needed
+# Xcode, were cut out).
+set -e
+cd "${0:A:h}"
+# It changes per release, not per build. VERSION and FEED override the two for the local silent-update test only.
+# The bundle id is the windowed STT's on purpose: its settings, models, history, iCloud store and permissions carry over,
+# and the cask keeps the two from being installed together (conflicts_with).
+version=${VERSION:-0.1} min=13.0 id=com.geragaraza.stt app=STT.app engine=0.4.1 name=STT
+feed=${FEED:-https://github.com/geragarazagh/stt-cli/releases/latest/download/appcast.xml}
+xc=${XCODE_CONTENTS:-/Applications/Xcode.app/Contents}
+has_xcode=0; [ -d "$xc/Developer" ] && [ -x "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" ] && has_xcode=1
+if [ -n "${SIGN_ID:-}" ] && [ "$SIGN_ID" != - ] && [ $has_xcode -eq 0 ]; then
+  echo "Developer ID builds require full Xcode at $xc (for Assets.car and App Intents metadata)"; exit 1
+fi
+# A test copy beside the real one (TEST=1): its own id, name and folder, so it shares no settings, grants or history.
+[ -n "${TEST:-}" ] && { id=com.geragaraza.stt.test app="STT Test.app" name="STT Test"; }
+tmp=$(mktemp -d); trap 'rm -rf $tmp' EXIT
+rm -rf "$app" STT.zip
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+
+# vendor/ keeps the two frameworks below between builds, and whatever lies there is compiled against and signed with our
+# Developer ID. So each is checked at every build, not only when it is downloaded (security pass 4, 2026-11-17: a cached
+# framework was trusted as it lay): its whole tree (every file's bytes and every link's target, by path) must hash to
+# what the pinned download unpacks to. Anything else there (a framework thinned or re-signed by hand, as CTranscribe was
+# from 2026-11-12 to 11-18) is refused; deleting it makes the build fetch and check it again.
+treesha() { (cd "$1" && find . \( -type f -o -type l \) | LC_ALL=C sort | while IFS= read -r f; do
+  if [ -L "$f" ]; then echo "l $(readlink "$f") $f"; else echo "f $(shasum -a 256 < "$f" | cut -c1-64) $f"; fi
+done) | shasum -a 256 | cut -c1-64; }
+same() { [ "$(treesha vendor/$1.framework)" = $2 ] || { echo "vendor/$1.framework is not what the pinned download unpacks to: delete it and build again"; exit 1; }; }
+
+# The engine's prebuilt framework, from its release. vendor/*.swift are its Swift bindings at the same tag.
+# Checked against a pinned checksum, like Sparkle below: the release is not immutable and carries no signature
+# (security audit 2026-11-10), and the bytes get signed with our Developer ID. Change engine_sha and engine_tree with
+# engine (engine_tree: `treesha` of the fresh vendor/CTranscribe.framework).
+engine_sha=fb5646e564036a6c49659e3efcf72eb567af20da31b8569045c9a08181d35126
+engine_tree=cc19809dea31bbd6555157820ec4f6dcf38ab3fc79c01508d7b4408d90ad9605
+if [ ! -d vendor/CTranscribe.framework ]; then
+  curl -fsSL -o $tmp/x.zip https://github.com/handy-computer/transcribe.cpp/releases/download/v$engine/TranscribeCpp.xcframework.zip
+  [ "$(shasum -a 256 $tmp/x.zip | cut -d' ' -f1)" = $engine_sha ] || { echo "CTranscribe checksum mismatch"; exit 1; }
+  unzip -q $tmp/x.zip -d $tmp/x
+  cp -R $tmp/x/TranscribeCpp.xcframework/macos-arm64_x86_64/CTranscribe.framework vendor/
+fi
+same CTranscribe $engine_tree
+cp -R vendor/CTranscribe.framework "$app/Contents/Frameworks/"
+# Apple silicon only, like the other apps; the Intel half of the framework is 6 MB of nothing here.
+bin=$app/Contents/Frameworks/CTranscribe.framework/Versions/A/CTranscribe
+lipo "$bin" -thin arm64 -output $tmp/thin && cp $tmp/thin "$bin"
+
+# Updates: Sparkle, from its release, checked against a pinned checksum. Only what a non-sandboxed app
+# runs goes into the bundle: no XPC services (they serve sandboxed apps), no headers, Apple silicon only.
+sparkle=2.10.1 sparkle_sha=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+sparkle_tree=ae96790e4863ed4a925dd814181556c0d896938b30e40e3299a33499bd89e57c
+if [ ! -d vendor/Sparkle.framework ]; then
+  mkdir -p vendor $tmp/sparkle
+  curl -fsSL -o $tmp/sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/$sparkle/Sparkle-$sparkle.tar.xz
+  [ "$(shasum -a 256 $tmp/sparkle.tar.xz | cut -d' ' -f1)" = $sparkle_sha ] || { echo "Sparkle checksum mismatch"; exit 1; }
+  tar -xf $tmp/sparkle.tar.xz -C $tmp/sparkle Sparkle.framework
+  ditto $tmp/sparkle/Sparkle.framework vendor/Sparkle.framework
+fi
+same Sparkle $sparkle_tree
+mkdir -p "$app/Contents/Frameworks"
+sp=$app/Contents/Frameworks/Sparkle.framework
+ditto vendor/Sparkle.framework "$sp"
+rm -rf "$sp"/{XPCServices,Headers,PrivateHeaders,Modules} "$sp"/Versions/B/{XPCServices,Headers,PrivateHeaders,Modules}
+for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
+  lipo "$sp/Versions/B/$b" -thin arm64 -output $tmp/thin && cp $tmp/thin "$sp/Versions/B/$b"
+done
+
+# Whole module, with the constant values Xcode's App Intents step reads (the Shortcuts actions of intents.swift).
+sources=(shared/*.swift mac/{entry,keys,media,updates,cli}.swift vendor/*.swift)
+echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider"]' > $tmp/protocols.json
+swiftc -O -wmo -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
+  -emit-const-values-path $tmp/STT.swiftconstvalues -Xfrontend -const-gather-protocols-file -Xfrontend $tmp/protocols.json \
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks -lc++ -lz -framework Accelerate -framework Metal -framework MetalKit \
+  -o "$app/Contents/MacOS/STT" $sources 2>&1 | grep -E "error" || true
+[ -x "$app/Contents/MacOS/STT" ]
+
+# Shortcuts: Metadata.appintents in Resources, as Xcode writes it (needs full Xcode). Without it the actions exist in the
+# binary and Shortcuts never lists them; ad-hoc CLT-only builds skip this step with a note.
+if [ $has_xcode -eq 1 ]; then
+  xd=$xc/Developer
+  for f in $sources; do echo "$PWD/$f"; done > $tmp/sources.txt
+  echo $tmp/STT.swiftconstvalues > $tmp/constvalues.txt
+  DEVELOPER_DIR=$xd xcrun appintentsmetadataprocessor --output "$app/Contents/Resources" --toolchain-dir $xd/Toolchains/XcodeDefault.xctoolchain \
+    --module-name STT --sdk-root "$(DEVELOPER_DIR=$xd xcrun --sdk macosx --show-sdk-path)" \
+    --xcode-version "$(DEVELOPER_DIR=$xd xcodebuild -version | awk '/Build version/{print $3}')" --platform-family macOS \
+    --deployment-target $min --bundle-identifier $id --target-triple arm64-apple-macos$min --binary-file "$app/Contents/MacOS/STT" \
+    --source-file-list $tmp/sources.txt --swift-const-vals-list $tmp/constvalues.txt --force --compile-time-extraction \
+    --deployment-aware-processing --no-app-shortcuts-localization 2>&1 | grep -iE "error|warning" || true
+  [ -f "$app/Contents/Resources/Metadata.appintents/extract.actionsdata" ]
+else
+  echo "Note: Xcode not found at $xc; skipping Shortcuts metadata and using iconutil fallback for AppIcon.icns."
+fi
+
+# App icon, Apple's way since 2026-11-09: an Icon Composer document (the picture from icon.swift, the plate is the
+# system's own fill) compiled by Xcode's actool into Assets.car, which macOS 26+ shows light, dark, clear or tinted with
+# the theme, and AppIcon.icns, Apple's light rendition, which macOS 13-15 show. Needs full Xcode; the Command Line Tools
+# stay the default developer dir, so swiftc above is the tested one. docs/icon.png and docs/icon-dark.png (README) are
+# Icon Composer's own renders at Apple's macOS size: 824 of 1024. Glass, group shadow and translucency are off: with
+# Icon Composer's defaults the picture turned to glass (the white wave and the OCR digits vanished in the dark rendition).
+# The light picture sits in the specializations list as the entry without an appearance: given as plain image-name,
+# Icon Composer ignored the dark entry and darkened the light picture itself (measured with ictool, 2026-11-09).
+# On Macs with Command Line Tools only (no Xcode.app), AppIcon.icns is packed from icon.swift's light picture via
+# sips + iconutil: no dark or tinted rendition, and docs/ (the README's and the site's pictures) is left untouched.
+swiftc -O -o $tmp/icon mac/icon.swift
+mkdir -p $tmp/AppIcon.icon/Assets docs
+$tmp/icon $tmp/AppIcon.icon/Assets $tmp/wave.svg   # and the wave for the site (docs/wave.svg, Xcode builds only)
+if [ $has_xcode -eq 1 ]; then
+  cp $tmp/wave.svg docs/wave.svg
+  # Clear and Tinted take the dark picture (the "tinted" entry): without it they fall back to the light one, and a dark
+  # drawing nearly vanishes on the glass; with it the mark is white on glass and tinted in Tinted Dark, as Apple's own
+  # icons are (ictool renders of all six styles, 2026-11-25).
+  cat > $tmp/AppIcon.icon/icon.json <<'JSON'
+{
+  "fill" : "system-light",
+  "fill-specializations" : [ { "appearance" : "dark", "value" : "system-dark" } ],
+  "groups" : [ { "layers" : [ { "name" : "picture", "glass" : false,
+    "image-name-specializations" : [ { "value" : "light.png" }, { "appearance" : "dark", "value" : "dark.png" },
+      { "appearance" : "tinted", "value" : "dark.png" } ] } ],
+    "shadow" : { "kind" : "none", "opacity" : 0.5 }, "translucency" : { "enabled" : false, "value" : 0.5 } } ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}
+JSON
+  DEVELOPER_DIR=$xc/Developer xcrun actool $tmp/AppIcon.icon --compile "$PWD/$app/Contents/Resources" --platform macosx \
+    --minimum-deployment-target $min --app-icon AppIcon --output-partial-info-plist $tmp/icon.plist --target-device mac >/dev/null
+  for r in Default Dark; do
+    "$xc/Applications/Icon Composer.app/Contents/Executables/ictool" $tmp/AppIcon.icon --export-image --output-file $tmp/$r.png \
+      --platform macOS --rendition $r --width 206 --height 206 --scale 1 >/dev/null
+    sips -p 256 256 $tmp/$r.png --out docs/icon${${r:#Default}:+-dark}.png >/dev/null
+  done
+else
+  mkdir -p $tmp/AppIcon.iconset
+  for sz in 16 32 128 256 512; do
+    sips -z $sz $sz $tmp/AppIcon.icon/Assets/light.png --out $tmp/AppIcon.iconset/icon_${sz}x${sz}.png >/dev/null
+    sips -z $((sz*2)) $((sz*2)) $tmp/AppIcon.icon/Assets/light.png --out $tmp/AppIcon.iconset/icon_${sz}x${sz}@2x.png >/dev/null
+  done
+  iconutil -c icns $tmp/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+fi
+cp vendor/silero-vad-v6.2-F32.gguf LICENSE THIRD-PARTY-LICENSES.md "$app/Contents/Resources/"
+[ -f skills/stt-cli/SKILL.md ] && cp skills/stt-cli/SKILL.md "$app/Contents/Resources/SKILL.md"
+clang -O2 -target arm64-apple-macos$min -dynamiclib -o "$app/Contents/Resources/playing.dylib" mac/playing.c
+
+# No document types: the windowed STT is in Finder's Open With and shows the work in its files window; with no window
+# a file is transcribed by stt-cli FILE. Updates install silently (updates.swift): SUAutomaticallyUpdate and
+# SUAllowsAutomaticUpdates live here only, never in the settings the windowed STT shares.
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>$id</string>
+<key>CFBundleName</key><string>$name</string>
+<key>CFBundleDisplayName</key><string>$name</string>
+<key>CFBundleExecutable</key><string>STT</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string></array>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>LSUIElement</key><true/>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>LSMinimumSystemVersion</key><string>$min</string>
+<key>SUFeedURL</key><string>$feed</string>
+<key>SUPublicEDKey</key><string>URlTczL/bZGecdDnRO3qHJgOYtOCe5FOPhKetm3FNqY=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUAllowsAutomaticUpdates</key><true/>
+<key>SUAutomaticallyUpdate</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Speech is turned into text on this Mac and goes nowhere.</string>
+</dict></plist>
+PLIST
+
+mkdir "$app/Contents/Resources/en.lproj"   # English is the text in the code, and the only language (since 2026-11-15)
+
+mkdir -p "$app/Contents/Library/LaunchAgents"
+cat > "$app/Contents/Library/LaunchAgents/$id.login.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$id.login</string>
+<key>BundleProgram</key><string>Contents/MacOS/STT</string>
+<key>ProgramArguments</key><array><string>Contents/MacOS/STT</string><string>--login</string></array>
+<key>AssociatedBundleIdentifiers</key><array><string>$id</string></array>
+<key>RunAtLoad</key><true/>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict></plist>
+PLIST
+
+# Hardened runtime: notarisation requires it, and with it the microphone needs its entitlement.
+# disable-library-validation only for ad hoc, which has no team: dyld refused the framework without it
+# ("different Team IDs", measured 2026-11-05). A Developer ID build doesn't carry it.
+# iCloud key-value storage (0.6, settings and the dictionary shared with the person's other devices, shared/store.swift):
+# a restricted entitlement, so only a build signed by the team that owns the store carries it, together with the
+# team's Developer ID provisioning profile for this bundle id (Contents/embedded.provisionprofile; made once with
+# Xcode, kept beside the source and out of git, valid to 2044). Built by anyone else, the app simply doesn't sync.
+team=4PWXU4KC48 cloud=
+if [[ "${SIGN_ID:-}" == *"($team)"* ]]; then
+  [ -f STT.provisionprofile ] || { echo "STT.provisionprofile missing: a signed build without it would not sync"; exit 1; }
+  cp STT.provisionprofile "$app/Contents/embedded.provisionprofile"
+  cloud="<key>com.apple.application-identifier</key><string>$team.$id</string>
+<key>com.apple.developer.team-identifier</key><string>$team</string>
+<key>com.apple.developer.ubiquity-kvstore-identifier</key><string>$team.$id</string>"
+fi
+cat > $tmp/e.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.device.audio-input</key><true/>
+$cloud
+$([ "${SIGN_ID:--}" = - ] && echo '<key>com.apple.security.cs.disable-library-validation</key><true/>')
+</dict></plist>
+PLIST
+# Ad hoc unless SIGN_ID names a Developer ID certificate. Hardened runtime and a timestamp are what notarisation asks for.
+sign=${SIGN_ID:--}; stamp=(); [ "$sign" = - ] || stamp=(--timestamp)
+codesign -f -s "$sign" $stamp --options runtime "$app/Contents/Frameworks/CTranscribe.framework"
+codesign -f -s "$sign" $stamp --options runtime "$app/Contents/Resources/playing.dylib"
+for p in "$sp/Versions/B/Autoupdate" "$sp/Versions/B/Updater.app" "$sp"; do codesign -f -s "$sign" $stamp --options runtime "$p"; done
+codesign -f -s "$sign" $stamp --options runtime --entitlements $tmp/e.plist --identifier $id "$app"
+echo Done

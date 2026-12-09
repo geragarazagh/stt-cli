@@ -1,0 +1,972 @@
+// STT, speech to text, the CLI edition: a hot key starts recording, the same key stops it, and the text lands in the app
+// in front. No window: every setting of the windowed STT (github.com/geragarazagh/stt) is a `stt-cli` command (cli.swift),
+// and this file is its entry.swift with the windows cut out; a fix in the shared parts (recorder, key tap, delivery) goes
+// into both. Offline: the network is used only for a model the person asked for and for updates. History: every
+// dictation with its audio in Application Support/STT/History (shared/history.swift), read and edited by `stt-cli history`.
+//
+// Test the whole pipeline without microphone or clipboard: stt-cli some.wav (the command line, cli.swift).
+//
+// Why it is built this way:
+// - Engine: transcribe.cpp (MIT, vendor/ and Contents/Frameworks), the one Handy runs on since 2026: one API over
+//   Whisper and Parakeet, each model a single .gguf file. A prebuilt framework, so no Xcode is needed.
+// - Long speech is cut at pauses into pieces of about 30 s, because most models lose accuracy past 30-40 s in one run,
+//   and silence is thrown out, because Whisper invents text on silence («Субтитры сделал...»).
+// - The text stays on the clipboard after pasting (Copy Text, on by default): if the paste misses, nothing is lost.
+// - Feedback while recording is macOS's own orange microphone dot; nothing of ours appears on screen.
+// - No model comes with the app. Each one downloads only after a person agrees to its size, and nothing is asked before
+//   that: microphone, then Accessibility, one at a time, once a model is there.
+
+import AppKit
+import AVFoundation
+import AudioToolbox
+import CoreAudio
+import Carbon.HIToolbox
+import UniformTypeIdentifiers
+
+// MARK: microphone
+
+// A new engine for every recording: it picks up whatever input device is the system default right now.
+final class Recorder {
+    private var engine: AVAudioEngine?
+    private let lock = NSLock()
+    private var samples: [Float] = []
+
+    func start() throws {
+        // A Mac with no microphone at all (a Mac mini or Studio with nothing plugged in): AVAudioEngine raises an exception
+        // for its input, which ended the app (found on a test machine with no sound input, 2026-11-10). So it is asked first.
+        let noInput = NSError(domain: "STT", code: 1, userInfo: [NSLocalizedDescriptionKey: L("No microphone is connected.")])
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        if var other = notBluetooth(), let unit = input.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &other, UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
+        let from = input.outputFormat(forBus: 0)
+        guard from.sampleRate > 0, from.channelCount > 0, let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: from, to: to) else { throw noInput }
+        samples = []
+        input.installTap(onBus: 0, bufferSize: 2048, format: from) { [weak self] buffer, _ in
+            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / from.sampleRate) + 16
+            guard let out = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: capacity) else { return }
+            var given = false
+            converter.convert(to: out, error: nil) { _, status in
+                if given { status.pointee = .noDataNow; return nil }
+                given = true; status.pointee = .haveData; return buffer
+            }
+            guard let self, let c = out.floatChannelData?[0] else { return }
+            self.lock.lock(); self.samples.append(contentsOf: UnsafeBufferPointer(start: c, count: Int(out.frameLength))); self.lock.unlock()
+        }
+        engine.prepare()
+        try engine.start()
+        self.engine = engine
+    }
+
+    // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
+    func level() -> Float {
+        lock.lock(); defer { lock.unlock() }
+        let n = min(800, samples.count)
+        guard n > 0 else { return 0 }
+        var sum: Float = 0
+        for x in samples[(samples.count - n)...] { sum += x * x }
+        let db = 10 * log10(max(sum / Float(n), 1e-10))
+        return max(0, min(1, (db + 55) / 50))
+    }
+
+    func stop() -> [Float] {
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+        lock.lock(); defer { lock.unlock() }
+        return samples
+    }
+}
+
+// A Bluetooth headset as the default input: taking its microphone switches it to the headset profile, which makes
+// every sound the person hears thin and mono until the recording ends, and records them at 8-16 kHz. So the Mac's own
+// microphone is taken instead, or any other one that isn't Bluetooth; only when there is none the headset is used.
+// nil: keep the default.
+func notBluetooth() -> AudioDeviceID? {
+    func get<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+        var a = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &value) == noErr
+    }
+    func transport(_ d: AudioDeviceID) -> UInt32 { var t: UInt32 = 0; _ = get(d, kAudioDevicePropertyTransportType, &t); return t }
+    func bluetooth(_ d: AudioDeviceID) -> Bool { [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(d)) }
+    var current = AudioDeviceID(0)
+    guard get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, &current), bluetooth(current) else { return nil }
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size) == noErr else { return nil }
+    var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &ids) == noErr else { return nil }
+    let inputs = ids.filter { d in
+        var s = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var n: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(d, &s, 0, nil, &n) == noErr && n > 0 && !bluetooth(d)
+    }
+    return inputs.first { transport($0) == kAudioDeviceTransportTypeBuiltIn } ?? inputs.first
+}
+
+// MARK: hot key
+
+// A session event tap, the way Handy does it. It runs ahead of macOS's own shortcuts: Option-Command-Space belongs
+// to macOS by default and RegisterEventHotKey never hears it, while the tap takes it with nothing switched off in
+// System Settings. It needs Accessibility, which pasting needs anyway. Without it the Carbon key of Keys (keys.swift) still works.
+//
+// Runs on its own dedicated background Thread + CFRunLoop so main-thread work (SwiftUI layout, audio/model startup,
+// modal alerts) never stalls system-wide typing or triggers macOS tapDisabledByTimeout (stress matrix #13).
+struct KeyTapState: Equatable, Sendable {
+    var shortcut: Shortcut
+    var cancelKey: Shortcut?
+    var isRecording: Bool
+    var capturingShortcut: Bool
+}
+
+enum KeyTapAction: Sendable {
+    case pressed
+    case released
+    case cancel
+    case recorded(key: Int, mods: Int)
+}
+
+final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared state is guarded by Core.lock
+    // Held strongly by the tap thread while its run loop runs, so `userInfo` (passUnretained) stays valid for every
+    // callback invocation. KeyTap owns Core and calls stop() in deinit, which wakes and exits the thread (no cycle).
+    private final class Core: @unchecked Sendable {   // shared fields guarded by lock; swallow* touched only on the tap thread
+        let lock = NSLock()
+        var state: KeyTapState
+        var started = false
+        var stopped = false
+        var port: CFMachPort?
+        var source: CFRunLoopSource?
+        var runLoop: CFRunLoop?
+        // Touched only on the tap thread inside handle().
+        var swallowUp = -1
+        var swallowIsShortcut = false
+        let onAction: @Sendable (KeyTapAction) -> Void
+
+        init(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
+            self.state = state
+            self.onAction = onAction
+        }
+
+        func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                lock.lock()
+                let active = !stopped
+                let p = port
+                lock.unlock()
+                if active, let p { CGEvent.tapEnable(tap: p, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+
+            let f = event.flags
+            var mods = 0
+            if f.contains(.maskCommand) { mods |= cmdKey }
+            if f.contains(.maskAlternate) { mods |= optionKey }
+            if f.contains(.maskControl) { mods |= controlKey }
+            if f.contains(.maskShift) { mods |= shiftKey }
+            let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            let down = type == .keyDown
+            let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
+            lock.lock()
+            let stoppedNow = stopped
+            let s = state
+            lock.unlock()
+            if stoppedNow { return Unmanaged.passUnretained(event) }
+
+            if !down {
+                guard key == swallowUp else { return Unmanaged.passUnretained(event) }
+                let wasShortcut = swallowIsShortcut
+                swallowUp = -1
+                swallowIsShortcut = false
+                if wasShortcut { dispatch(.released) }
+                return nil
+            }
+            if s.capturingShortcut {
+                swallowUp = key
+                swallowIsShortcut = false
+                dispatch(.recorded(key: key, mods: mods))
+                return nil
+            }
+            if key == s.shortcut.key && mods == s.shortcut.mods {
+                if !repeated { dispatch(.pressed) }
+                swallowUp = key
+                swallowIsShortcut = true
+                return nil
+            }
+            if s.isRecording, let c = s.cancelKey, key == c.key && mods == c.mods {
+                dispatch(.cancel)
+                swallowUp = key
+                swallowIsShortcut = false
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        private func dispatch(_ action: KeyTapAction) {
+            let send = onAction
+            DispatchQueue.main.async { send(action) }
+        }
+    }
+
+    // Subclass Thread instead of Thread { ... }: Foundation's NSThread.init(block:) retains an __NSMallocBlock__
+    // that `leaks` flags as a 64-byte root leak while the tap thread stays parked in CFRunLoopRun().
+    private final class TapThread: Thread {
+        private let core: Core
+        private var ready: DispatchSemaphore?
+
+        init(core: Core, ready: DispatchSemaphore) {
+            self.core = core
+            self.ready = ready
+            super.init()
+            name = "com.geragaraza.stt.keytap"
+            qualityOfService = .userInteractive
+        }
+
+        private func signalReady() {
+            ready?.signal()
+            ready = nil
+        }
+
+        override func main() {
+            let rl = CFRunLoopGetCurrent()
+            let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+            let userInfo = Unmanaged.passUnretained(core).toOpaque()
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: { _, type, event, info in
+                    guard let info else { return Unmanaged.passUnretained(event) }
+                    return Unmanaged<Core>.fromOpaque(info).takeUnretainedValue().handle(type: type, event: event)
+                },
+                userInfo: userInfo
+            ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+                signalReady()
+                return
+            }
+
+            core.lock.lock()
+            let alreadyStopped = core.stopped
+            if !alreadyStopped {
+                core.port = port
+                core.source = source
+                core.runLoop = rl
+                core.started = true
+            }
+            core.lock.unlock()
+
+            if alreadyStopped {
+                CFMachPortInvalidate(port)
+                signalReady()
+                return
+            }
+
+            CFRunLoopAddSource(rl, source, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            signalReady()
+
+            CFRunLoopRun()
+
+            // Clean teardown on the tap thread once CFRunLoopStop() returns.
+            core.lock.lock()
+            let p = core.port
+            let s = core.source
+            core.port = nil
+            core.source = nil
+            core.runLoop = nil
+            core.lock.unlock()
+
+            if let s {
+                CFRunLoopRemoveSource(rl, s, .commonModes)
+                CFRunLoopSourceInvalidate(s)
+            }
+            if let p {
+                CGEvent.tapEnable(tap: p, enable: false)
+                CFMachPortInvalidate(p)
+            }
+        }
+    }
+
+    private let core: Core
+
+    init?(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
+        let core = Core(state: state, onAction: onAction)
+        self.core = core
+        let ready = DispatchSemaphore(value: 0)
+        let thread = TapThread(core: core, ready: ready)
+        thread.start()
+        ready.wait()
+        core.lock.lock()
+        let ok = core.started
+        core.lock.unlock()
+        if !ok { return nil }
+    }
+
+    func update(state: KeyTapState) {
+        core.lock.lock()
+        core.state = state
+        core.lock.unlock()
+    }
+
+    func stop() {
+        core.lock.lock()
+        core.stopped = true
+        let rl = core.runLoop
+        let p = core.port
+        core.lock.unlock()
+        if let p { CGEvent.tapEnable(tap: p, enable: false) }
+        if let rl { CFRunLoopStop(rl) }
+    }
+
+    deinit { stop() }
+}
+
+// MARK: app
+
+// The windowed STT's App with its windows cut out: what the Settings window set comes in through `stt-cli` over the
+// control socket (command(_:), below), and what its alerts said goes to report() (keys.swift), read by `stt-cli status`.
+@MainActor final class App: NSObject, NSApplicationDelegate, RecordingHost {
+    let pasteboard: NSPasteboard
+    let engine = Engine()
+    let control = Control()
+    let recorder = Recorder()
+    let mute = Mute()
+    let media = Media()
+    var recording = false { didSet { syncTapState() } }
+    var keyTap: KeyTap?
+    var keys: Keys!
+    var pressedAt: Date?
+    var download: Download?
+    var downloading: ASRModel?
+    var progress = 0.0
+    var loading = false
+    var asked = false
+    var working = 0   // recognitions running on the engine's queue: an update waits for none (updates.swift)
+
+    init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
+
+    var current: ASRModel? {
+        models.first { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }
+    }
+
+    // Nothing is recorded, transcribed or downloaded: the moment a silent update may restart STT.
+    var idle: Bool { !recording && !stopping && working == 0 && downloading == nil && !loading }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        Store.shared.start()   // before the settings are read: what the person's other devices set comes first
+        host = self
+        mute.recoverAfterCrash()
+        removeRetiredModels()
+        // A .part file lives only while the app runs; a crash can leave one behind.
+        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        keys = Keys(pressed: { [weak self] in self?.pressed() }, released: { [weak self] in self?.released() })
+        if let p = keys.problem { report(p, "") }
+        keys.onChange = { [weak self] in self?.syncTapState() }
+        Updates.shared.start(idle: { [weak self] in self?.idle ?? true })
+        Words.onChange = { [weak self] in self?.passWords() }
+        passWords()
+        NotificationCenter.default.addObserver(forName: Store.changedFromCloud, object: nil, queue: .main) { [weak self] n in
+            let keys = n.userInfo?["keys"] as? [String] ?? []
+            MainActor.assumeIsolated { self?.changedElsewhere(keys) }
+        }
+        History.shared.purge()   // what the keep setting no longer allows, also after a change on another device
+        applyLanguage()
+        if let m = current { load(m) }
+        if AXIsProcessTrusted() { tryTap() }
+        control.toggle = { [weak self] in
+            guard let self else { return "STT is not ready." }
+            if self.current == nil && !self.recording { return "No model: choose one with \(cliName) model whisper." }
+            DispatchQueue.main.async { self.pressed() }
+            return "ok"
+        }
+        control.edit = { [weak self] c in self?.command(c) ?? "STT is not ready." }
+        control.start()
+    }
+
+    // One question at a time: two system dialogs at once land on top of each other. These are macOS's own dialogs, the
+    // only way a person grants them; STT itself shows nothing.
+    func askPermissions() {
+        guard !asked else { return }
+        asked = true
+        AVCaptureDevice.requestAccess(for: .audio) { _ in
+            DispatchQueue.main.async {
+                if !AXIsProcessTrusted() {
+                    AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                }
+                self.tryTap()
+            }
+        }
+    }
+
+    private var currentTapState: KeyTapState? {
+        guard let keys else { return nil }
+        return KeyTapState(shortcut: keys.shortcut, cancelKey: keys.cancelKey, isRecording: recording, capturingShortcut: false)
+    }
+
+    func syncTapState() {
+        guard let state = currentTapState else { return }
+        keyTap?.update(state: state)
+    }
+
+    // Accessibility can be granted at any moment after launch, and macOS tells nobody.
+    func tryTap() {
+        guard keys?.tapOwnsKeys == false else { return }
+        // The check comes first: asking for a tap without the grant can raise a dialog of its own.
+        if AXIsProcessTrusted(), let state = currentTapState,
+           let tap = KeyTap(state: state, onAction: { [weak self] action in
+               MainActor.assumeIsolated { self?.handleTapAction(action) }
+           }) {
+            keyTap = tap
+            keys.tapOwnsKeys = true
+            keys.unregister()
+            syncTapState()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryTap() }
+        }
+    }
+
+    private func handleTapAction(_ action: KeyTapAction) {
+        switch action {
+        case .pressed: pressed()
+        case .released: released()
+        case .cancel: cancel()
+        case .recorded: break   // no window records a key here: `stt-cli key` sets it
+        }
+    }
+
+    // Opened again (a double-click, `open`): it is already running in the background, and there is nothing to show.
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { false }
+
+    // A file sent by `open -a STT file` or Open With: the CLI edition has no window to show the work or ask who sent it, so
+    // files are transcribed by `stt-cli FILE` alone. Answering here keeps AppKit from its own «cannot open» alert.
+    func application(_ a: NSApplication, open urls: [URL]) {
+        report("Not opened", "files are transcribed with \(cliName) FILE")
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        keyTap?.stop()
+        keyTap = nil
+        if recording || stopping { _ = recorder.stop(); soundBack() }
+        control.stop()
+        download?.cancel()
+        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        engine.queue.sync { engine.release() }
+    }
+
+    // MARK: settings (the Settings window's rows, as commands)
+
+    // The engine gets its own copy on its queue, at launch and after every change of the dictionary.
+    func passWords() {
+        let all = Words.words, preset = Set(presetWords.map { $0.lowercased() }), pairs = Words.replacements
+        let own = all.filter { !preset.contains($0.lowercased()) }, builtIn = all.filter { preset.contains($0.lowercased()) }
+        let engine = self.engine
+        engine.queue.async { engine.ownWords = own; engine.builtIn = builtIn; engine.pairs = pairs }
+    }
+
+    // Values another device of the person's set (store.swift): the engine follows at once.
+    func changedElsewhere(_ keys: [String]) {
+        if keys.contains("language") { applyLanguage() }
+        if keys.contains(Keep.key) { History.shared.purge() }
+        if keys.contains("words") || keys.contains("replacements") { passWords() }
+    }
+
+    func isOn(_ key: String, _ standard: Bool = false) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? standard
+    }
+
+    // The window's language menu listed Automatic and the languages of the model in use; a stored choice the model lacks
+    // counts as Automatic and comes back with the other model.
+    func applyLanguage() {
+        let chosen = UserDefaults.standard.string(forKey: "language")
+        let code = chosen.flatMap { c in current?.languages.contains(c) == true ? c : nil }
+        let engine = self.engine
+        engine.queue.async { engine.forced = code }
+    }
+
+    // The switches of the window, by the names `stt-cli` uses, and their defaults there.
+    static let switches: [String: (key: String, standard: Bool)] = [
+        "pause-media": ("pauseMedia", false), "mute-sound": ("mute", false), "paste-text": ("paste", true),
+        "copy-text": ("copyText", true), "subtitles": ("subtitles", false)]
+
+    // A command from stt-cli (cli.swift, Control): "ok …" or the reason it was not done.
+    func command(_ c: [String]) -> String {
+        switch (c.first ?? "", c.count) {
+        case ("add-word", 2), ("add-pair", 3), ("remove-word", 2), ("remove-pair", 2):
+            let r: (ok: Bool, answer: String)
+            switch c[0] {
+            case "add-word": r = Words.add(word: c[1])
+            case "add-pair": r = Words.add(heard: c[1], written: c[2])
+            case "remove-word": r = Words.remove(word: c[1])
+            default: r = Words.remove(heard: c[1])
+            }
+            guard r.ok else { return r.answer }
+            // The window's own note for a model that ignores the list, said to the agent too.
+            if c[0] == "add-word", current?.id == "parakeet-ultra" {
+                return "ok " + r.answer + " (Parakeet, the model in use, takes no word list: only replacements work with it.)"
+            }
+            return "ok " + r.answer
+        case ("restore-words", 1):
+            let missing = Words.missingPreset
+            Words.restore()
+            return "ok " + (missing.isEmpty ? "No built-in word is missing." : "Restored \(missing.count) built-in word\(missing.count == 1 ? "" : "s").")
+        case ("restore-pairs", 1):
+            let missing = Words.missingPairs
+            Words.restorePairs()
+            return "ok " + (missing.isEmpty ? "No built-in replacement is missing." : "Restored \(missing.count) built-in replacement\(missing.count == 1 ? "" : "s").")
+        case ("state", 1):
+            return "ok " + state()
+        case ("switch", 3):
+            guard let s = App.switches[c[1]], let on = ["on": true, "off": false][c[2]] else { return "Unknown setting." }
+            Store.shared.set(on, s.key)
+            return "ok \(c[1]): \(on ? "on" : "off")"
+        case ("language", 2):
+            return setLanguage(c[1])
+        case ("key", 2), ("cancel-key", 2):
+            guard let s = parseShortcut(c[1]) else { return "Not a key: \(c[1]) (for example opt+cmd+space, cmd+esc, f5)." }
+            if let problem = keys.set(s, cancel: c[0] == "cancel-key") { return "\(problem): \(title(s))" }
+            return "ok \(c[0]): \(title(s))"
+        case ("keep", 3):
+            return setKeep(Keep(c[1]), confirmed: c[2] == "yes")
+        case ("model", 2):
+            return useModel(c[1])
+        case ("model-cancel", 1):
+            guard let m = downloading else { return "ok Nothing is downloading." }
+            stopFetching()
+            return "ok Download of \(m.title) cancelled."
+        case ("model-delete", 2):
+            return deleteModel(c[1])
+        case ("history", _) where c.count >= 3:
+            return historyCommand(c[1], Array(c[2...]))
+        default:
+            return "Unknown command."
+        }
+    }
+
+    // What only the running app knows, for `stt-cli status`: one line of JSON.
+    func state() -> String {
+        let mic: String
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: mic = "granted"
+        case .notDetermined: mic = "not asked"
+        default: mic = "denied"
+        }
+        var d: [String: Any] = [
+            "recording": recording || stopping, "microphone": mic, "accessibility": AXIsProcessTrusted(),
+            "keyHeardBy": keys.tapOwnsKeys ? "event tap" : "Carbon hot key (until Accessibility is granted)",
+            "modelLoading": loading,
+        ]
+        if let m = downloading { d["downloading"] = m.id; d["downloadProgress"] = (progress * 100).rounded() / 100 }
+        if let p = lastProblem { d["lastProblem"] = p.text; d["lastProblemAt"] = ISO8601DateFormatter().string(from: p.time) }
+        guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func setLanguage(_ code: String) -> String {
+        if code == "auto" {
+            Store.shared.set(nil, "language")
+            applyLanguage()
+            return "ok language: auto"
+        }
+        guard let m = current else { return "No model: the languages depend on it. Choose one with \(cliName) model whisper." }
+        guard !m.languages.isEmpty else { return "\(m.title) detects the language itself and takes no choice: only auto." }
+        guard m.languages.contains(code) else { return "\(m.title) has no language «\(code)»: \(cliName) language --list" }
+        Store.shared.set(code, "language")
+        applyLanguage()
+        return "ok language: \(code)"
+    }
+
+    // A keep that would throw recordings away asked once in the window, with the number; here the command says the number
+    // and is given again with --yes.
+    func setKeep(_ new: Keep, confirmed: Bool) -> String {
+        let gone = History.shared.wouldErase(new)
+        if gone > 0 && !confirmed {
+            return "This deletes \(gone) recordings and cannot be undone: run again with --yes."
+        }
+        Store.shared.set(new.string, Keep.key)
+        History.shared.purge()
+        return "ok keep: \(keepWord(new))" + (gone > 0 ? " (\(gone) recordings deleted)" : "")
+    }
+
+    func model(named name: String) -> ASRModel? {
+        let n = name.lowercased()
+        return models.first { $0.id.lowercased() == n || $0.title.lowercased() == n }
+    }
+
+    // The window's model menu: a downloaded model is used at once; another one downloads first. The window asked
+    // «Download Whisper? 886 MB»; the command is the yes, and its answer says the size.
+    func useModel(_ name: String) -> String {
+        guard let m = model(named: name) else { return "No model «\(name)»: \(models.map { $0.title.lowercased() }.joined(separator: ", "))." }
+        if m.isHere {
+            if m.id != current?.id || downloading != nil {
+                UserDefaults.standard.set(m.id, forKey: "model")
+                stopFetching()
+                load(m)
+            }
+            return "ok model: \(m.title.lowercased())"
+        }
+        if downloading?.id == m.id { return "ok downloading: \(m.title.lowercased())" }
+        let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? .max
+        if free < m.size + 100_000_000 {
+            return "Not enough disk space: \(m.title) needs \(sizeText(m.size)). Free: \(sizeText(free))."
+        }
+        fetch(m)
+        return "ok downloading: \(m.title.lowercased()) (\(sizeText(m.size)))"
+    }
+
+    func fetch(_ m: ASRModel) {
+        stopFetching()
+        do { try FileManager.default.createDirectory(at: modelsFolder, withIntermediateDirectories: true) }
+        catch { report("STT: \(m.title)", "\(error)"); return }
+        downloading = m
+        progress = 0
+        let d = Download(url: m.url, target: m.path, sha: m.sha256, size: m.size, progress: { [weak self] p in
+            DispatchQueue.main.async {
+                guard let self, self.downloading?.id == m.id else { return }
+                self.progress = p
+            }
+        }, done: { [weak self] failure in
+            DispatchQueue.main.async {
+                guard let self, self.downloading?.id == m.id else { return }
+                self.download = nil; self.downloading = nil
+                if let failure {
+                    report("Download of \(m.title) failed", failure)
+                } else {
+                    UserDefaults.standard.set(m.id, forKey: "model")
+                    self.load(m)
+                }
+            }
+        })
+        download = d
+        d.start()
+    }
+
+    func stopFetching() {
+        download?.cancel()
+        download = nil; downloading = nil
+    }
+
+    func deleteModel(_ name: String) -> String {
+        guard let m = model(named: name) else { return "No model «\(name)»." }
+        guard m.isHere else { return "\(m.title) is not downloaded." }
+        if m.id == current?.id {
+            UserDefaults.standard.removeObject(forKey: "model")
+            let engine = self.engine
+            engine.queue.async { engine.unload() }
+        }
+        do {
+            try FileManager.default.removeItem(at: m.path)
+            // Nothing of the app stays once the last model is gone.
+            for f in [modelsFolder, appFolder] where (try? FileManager.default.contentsOfDirectory(atPath: f.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: f)
+            }
+        } catch {
+            return "\(m.title): \(error.localizedDescription)"
+        }
+        applyLanguage()
+        return "ok deleted: \(m.title.lowercased())"
+    }
+
+    func load(_ m: ASRModel) {
+        loading = true
+        applyLanguage()
+        let engine = self.engine
+        engine.queue.async {
+            do {
+                try engine.load(path: m.path.path)
+                DispatchQueue.main.async { self.loading = false; self.askPermissions() }
+            } catch {
+                DispatchQueue.main.async { self.loading = false; report("STT: \(m.title)", "\(error)") }
+            }
+        }
+    }
+
+    // MARK: history (the main window's actions, as commands)
+
+    // By id, or the shortest unique start of one (8 characters at least), in the list or in Recently Deleted.
+    func recordings(_ ids: [String]) -> (found: [Recording], problem: String?) {
+        let everything = History.shared.all() + History.shared.trash()
+        var found: [Recording] = []
+        for raw in ids {
+            let id = raw.uppercased()
+            guard id.count >= 8 else { return ([], "Too short an id: \(raw) (8 characters at least).") }
+            let hits = everything.filter { $0.id?.uuidString.hasPrefix(id) == true }
+            guard hits.count == 1 else { return ([], hits.isEmpty ? "No recording \(raw)." : "More than one recording starts with \(raw).") }
+            found.append(hits[0])
+        }
+        return (found, nil)
+    }
+
+    func historyCommand(_ verb: String, _ args: [String]) -> String {
+        if verb == "erase-deleted" {
+            let gone = History.shared.trash()
+            History.shared.erase(gone)
+            return "ok Deleted for ever: \(gone.count)"
+        }
+        let ids = verb == "text" || verb == "again" ? [args[0]] : args
+        let (rs, problem) = recordings(ids)
+        if let problem { return problem }
+        switch verb {
+        case "delete":
+            History.shared.delete(rs.filter { $0.removed == nil })
+            return "ok Moved to Recently Deleted: \(rs.count)"
+        case "recover":
+            History.shared.recover(rs)
+            return "ok Recovered: \(rs.count)"
+        case "erase":
+            // As the window: Delete Forever is for Recently Deleted; a recording in the list goes there first.
+            if let r = rs.first(where: { $0.removed == nil }) {
+                return "\(r.id?.uuidString ?? "") is not in Recently Deleted: \(cliName) history delete it first."
+            }
+            History.shared.erase(rs)
+            return "ok Deleted for ever: \(rs.count)"
+        case "text" where args.count == 2:
+            guard args[1].unicodeScalars.count <= 100_000 else { return "Longer than 100 000 characters." }
+            History.shared.edit(rs[0], text: args[1])
+            return "ok Text changed."
+        case "again" where args.count == 3:
+            // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the
+            // record takes the text and the model, as the window's again() did.
+            guard let m = model(named: args[1]) else { return "No model «\(args[1])»." }
+            let r = rs[0]
+            History.shared.edit(r, text: args[2]); r.model = m.id; r.edited = nil
+            try? r.managedObjectContext?.save()
+            return "ok Transcribed again with \(m.title)."
+        default:
+            return "Unknown command."
+        }
+    }
+
+    // MARK: the job
+
+    // A short press starts the recording and the next press ends it. Held longer than this, letting go ends it, so
+    // both habits work with no setting. 0.5 s: long enough that an ordinary press never counts as a hold.
+    let holdSeconds = 0.5
+
+    func pressed() {
+        if recording { finish(); return }
+        if stopping { return }
+        guard current != nil else { report("No model", "choose one with \(cliName) model whisper"); return }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: break
+        case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { _ in }; return
+        default:
+            report("STT has no access to the microphone", "System Settings > Privacy & Security > Microphone")
+            return
+        }
+        if isOn("pauseMedia") { media.stop() }
+        if isOn("mute") { mute.on() }
+        do {
+            try recorder.start()
+            recording = true
+            pressedAt = Date()
+        } catch {
+            soundBack()
+            report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
+        }
+    }
+
+    func released() {
+        defer { pressedAt = nil }
+        if recording, let t = pressedAt, Date().timeIntervalSince(t) >= holdSeconds { finish() }
+    }
+
+    func soundBack() {
+        mute.off()
+        media.resume()
+    }
+
+    func cancel() {
+        guard recording else { return }
+        recording = false
+        _ = recorder.stop()
+        soundBack()
+    }
+
+    // The last word often ends as the key goes down, and the sound of it reaches the recorder a little later: 0.3 s more
+    // keeps it (the silence after it is cut by the voice detector anyway). Sound and media come back after that, so the
+    // tail doesn't record them. A press during the tail is ignored.
+    let tailSeconds = 0.3
+    var stopping = false
+    func finish() {
+        recording = false
+        stopping = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + tailSeconds) { [self] in
+            stopping = false
+            let pcm = recorder.stop()
+            soundBack()
+            transcribe(pcm)
+        }
+    }
+
+    // The recording exists only here, in memory, and goes when this ends.
+    func transcribe(_ pcm: [Float]) {
+        let engine = self.engine
+        working += 1
+        engine.queue.async {
+            do {
+                let text = try engine.transcribe(pcm)
+                // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
+                DispatchQueue.main.async {
+                    self.working -= 1
+                    let delivered = self.deliver(text)
+                    self.handOut(delivered ? text : "")
+                    // Not kept when a password field withheld it: it may be a password said aloud.
+                    if delivered { History.shared.add(text: text, samples: pcm, model: self.current?.id ?? "",
+                                                      language: UserDefaults.standard.string(forKey: "language")) }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.working -= 1
+                    self.handOut("")
+                    report(L("Transcription failed"), "\(error)")
+                }
+            }
+        }
+    }
+
+    // MARK: Shortcuts (shared/intents.swift)
+
+    // What a Stop Recording action waits for: the text of the recording it stopped.
+    var textWaiters: [(String) -> Void] = []
+    func handOut(_ text: String) { let w = textWaiters; textWaiters = []; for f in w { f(text) } }
+
+    var isRecording: Bool { recording || stopping }
+
+    // As a press of the key, when nothing is recording yet. nil: recording.
+    func startFromOutside() -> LocalizedStringResource? {
+        if recording || stopping { return nil }
+        guard current != nil else { return "No model chosen" }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return "STT has no access to the microphone." }
+        pressed()
+        return recording ? nil : "Recording failed"
+    }
+
+    func stopFromOutside() async -> String {
+        guard recording || stopping else { return "" }
+        return await withCheckedContinuation { (c: CheckedContinuation<String, Never>) in
+            textWaiters.append { c.resume(returning: $0) }
+            if recording { finish() }
+        }
+    }
+
+    func transcribeForShortcut(_ url: URL) async -> Result<String, Error> {
+        guard current != nil else { return .failure(Failure.noModel) }
+        let engine = self.engine
+        return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
+            engine.queue.async {
+                do { c.resume(returning: .success(try engine.transcribe(try readMedia(url)))) } catch { c.resume(returning: .failure(error)) }
+            }
+        }
+    }
+
+    // A password field is in front (macOS's Secure Input is on): the text is neither pasted nor left on the clipboard,
+    // where any app could read it. The windowed STT said so in an alert; here it is the last problem.
+    // Some apps hold Secure Input for a while after their password field (a terminal's Secure Keyboard Entry too).
+    @discardableResult func deliver(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        if IsSecureEventInputEnabled() {
+            report(L("A password field is active"), L("The text was not pasted or copied."))
+            return false
+        }
+        let copy = isOn("copyText", true)
+        let paste = pasteboard == .general && isOn("paste", true)
+        if copy || paste && !AXIsProcessTrusted() {
+            // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
+            restore = nil
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+        guard paste else { return true }
+        guard AXIsProcessTrusted() else {
+            report("The text is on the clipboard", "pasting it needs Accessibility: System Settings > Privacy & Security > Accessibility")
+            return true
+        }
+        if !copy { borrowClipboard(text) }
+        // 60 ms: an app reading the clipboard straight after the change can still see the old text.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Self.pressPaste() }
+        return true
+    }
+
+    // Paste Text without Copy Text: ⌘V needs the text on the clipboard, so it goes there for a moment and what was there
+    // before comes back (every item, every type it had), 2 s later, unless the clipboard changed meanwhile. The reasons:
+    // the windowed STT's entry.swift (borrowClipboard), the same code.
+    var restore: (items: [NSPasteboardItem], count: Int)?
+
+    func borrowClipboard(_ text: String) {
+        let saved = restore?.items ?? (pasteboard.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        let count = pasteboard.changeCount
+        restore = (saved, count)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+            guard let r = restore, r.count == count else { return }
+            restore = nil
+            guard pasteboard.changeCount == count else { return }
+            pasteboard.clearContents()
+            if !r.items.isEmpty { pasteboard.writeObjects(r.items) }
+        }
+    }
+
+    static func pressPaste() {
+        let src = CGEventSource(stateID: .hidSystemState)
+        let v = CGKeyCode(keyCode(of: "v"))
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: down)
+            e?.flags = .maskCommand
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+}
+
+// MARK: start
+
+// The physical key that types this letter in the person's Latin layout: the V of Cmd-V is elsewhere on Dvorak. Under a
+// non-Latin layout such as Russian, macOS itself maps Command shortcuts through the Latin one, so that is the one to read.
+func keyCode(of letter: String, in layout: TISInputSource? = nil) -> Int {
+    guard let source = layout ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+          let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return kVK_ANSI_V }
+    let data = unsafeBitCast(raw, to: CFData.self)
+    let keys = unsafeBitCast(CFDataGetBytePtr(data), to: UnsafePointer<UCKeyboardLayout>.self)
+    for key in 0..<128 {
+        var dead: UInt32 = 0, count = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        UCKeyTranslate(keys, UInt16(key), UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                       OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &count, &chars)
+        if String(utf16CodeUnits: chars, count: count) == letter { return key }
+    }
+    return kVK_ANSI_V
+}
+
+@main struct Main {
+    static func main() {
+        Transcribe.disableLogging()
+        let args = CommandLine.arguments
+        // The command line (cli.swift) exits when it is one; the app goes on otherwise.
+        _ = MainActor.assumeIsolated { runCommandLine(args) }
+        startInBackgroundIfAtLogin()
+
+        // For tests from a terminal only: a copy started as an app (`open -n … --args --pasteboard X`) would send every
+        // dictation to a pasteboard of somebody else's choosing (security pass 2026-11-10).
+        let pasteboard = args.count > 2 && args[1] == "--pasteboard" && !answersForItself() ? NSPasteboard(name: .init(args[2])) : .general
+
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            let delegate = App(pasteboard: pasteboard)
+            app.delegate = delegate
+            app.setActivationPolicy(.accessory)
+            app.run()
+        }
+    }
+}
