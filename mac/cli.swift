@@ -518,8 +518,8 @@ private func openApp() {
 // Open at Login is a launchd agent (Contents/Library/LaunchAgents/<id>.login.plist in the bundle) that runs this binary
 // with --background and KeepAlive {Crashed = true}, Apple's standard way to keep a background app alive: launchd starts it
 // again within seconds after a crash (SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP), and only then; a clean quit (`stop`,
-// Sparkle's install), a Force Quit (SIGKILL) and a logout's SIGTERM leave it down (measured on HoldQ 2026-12-09; the
-// pattern: HHM dev/apps.md, «CLI editions»). launchd watches only what it started itself, so while the job is registered
+// Sparkle's install), a Force Quit (SIGKILL) and a logout's SIGTERM leave it down (measured on HoldQ 2026-12-09).
+// launchd watches only what it started itself, so while the job is registered
 // the running copy must be the job's own:
 // - a copy started any other way (`open`, a double-click, Sparkle's relaunch after an update) asks launchd to start the
 //   job and exits; `launchctl kickstart` without -k does nothing when the job already runs, so there is one copy either way;
