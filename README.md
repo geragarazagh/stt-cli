@@ -2,7 +2,7 @@
 
 # STT CLI
 
-STT without its window: a dictation app for Mac, set from the command line by a person or an AI agent. Speech is recognized on the Mac by a local model, and the text appears where the cursor is.
+STT without its window: a dictation app for Mac, set from the command line by a person or an agent. Speech is recognized on the Mac by a local model, and the text appears where the cursor is.
 
 Apple silicon.
 
