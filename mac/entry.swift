@@ -261,7 +261,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 swallowIsShortcut = true
                 return nil
             }
-            if s.isRecording, let c = s.cancelKey, key == c.key && mods == c.mods {
+            // With another app recording too (Pixlift's screen recording, also ⌘Esc), the press is STT's only if
+            // STT's recording started last (order.swift); otherwise it goes on to that app.
+            if s.isRecording, let c = s.cancelKey, key == c.key && mods == c.mods, RecordingOrder.shared.isLatest(key: key, mods: mods) {
                 dispatch(.cancel)
                 swallowUp = key
                 swallowIsShortcut = false
@@ -431,6 +433,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         keys = Keys(pressed: { [weak self] in self?.pressed() }, released: { [weak self] in self?.released() })
         if let p = keys.problem { report(p, "") }
         keys.onChange = { [weak self] in self?.syncTapState() }
+        RecordingOrder.shared.listen()   // which recording ⌘Esc cancels when Pixlift records too
         Updates.shared.start(idle: { [weak self] in self?.idle ?? true })
         Words.onChange = { [weak self] in self?.passWords() }
         passWords()
@@ -475,6 +478,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func syncTapState() {
         guard let state = currentTapState else { return }
         keyTap?.update(state: state)
+        // Only the event tap cancels: without it (no Accessibility) STT has no cancel key to tell the others about.
+        RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
     }
 
     // Accessibility can be granted at any moment after launch, and macOS tells nobody.
@@ -513,6 +518,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        RecordingOrder.shared.set(cancelKey: nil)
         keyTap?.stop()
         keyTap = nil
         if recording || stopping { _ = recorder.stop(); soundBack() }

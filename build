@@ -70,7 +70,7 @@ for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater; do
 done
 
 # Whole module, with the constant values Xcode's App Intents step reads (the Shortcuts actions of intents.swift).
-sources=(shared/*.swift mac/{entry,call,keys,media,updates,cli}.swift vendor/*.swift)
+sources=(shared/*.swift mac/{entry,call,keys,media,updates,cli,order}.swift vendor/*.swift)
 echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider"]' > $tmp/protocols.json
 swiftc -O -wmo -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
   -emit-const-values-path $tmp/STT.swiftconstvalues -Xfrontend -const-gather-protocols-file -Xfrontend $tmp/protocols.json \
