@@ -775,7 +775,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if verb == "erase-deleted" {
             let gone = History.shared.trash()
             History.shared.erase(gone)
-            return "ok Deleted for ever: \(gone.count)"
+            return "ok Deleted forever: \(gone.count)"
         }
         let ids = verb == "text" || verb == "again" ? [args[0]] : args
         let (rs, problem) = recordings(ids)
@@ -793,7 +793,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 return "\(r.id?.uuidString ?? "") is not in Recently Deleted: \(cliName) history delete it first."
             }
             History.shared.erase(rs)
-            return "ok Deleted for ever: \(rs.count)"
+            return "ok Deleted forever: \(rs.count)"
         case "text" where args.count == 2:
             guard args[1].unicodeScalars.count <= 100_000 else { return "Longer than 100 000 characters." }
             History.shared.edit(rs[0], text: args[1])

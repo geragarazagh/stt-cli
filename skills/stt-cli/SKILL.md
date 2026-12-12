@@ -67,7 +67,7 @@ stt-cli history 20 [--search QUERY] [--json]   # same as --history; ids in --jso
 stt-cli history deleted [--json]               # Recently Deleted, erased after 30 days
 stt-cli history delete ID...                   # to Recently Deleted (an id or its first 8+ characters)
 stt-cli history recover ID...
-stt-cli history erase ID... | history erase --all   # for ever, from Recently Deleted only
+stt-cli history erase ID... | history erase --all   # forever, from Recently Deleted only
 stt-cli history text ID "new text"
 stt-cli history again ID [whisper|parakeet]    # transcribe the kept audio again
 ```
