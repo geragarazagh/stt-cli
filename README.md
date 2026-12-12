@@ -29,8 +29,8 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli --list-words [--json]                        prints every word in the dictionary
        stt-cli --list-pairs [--json]                        prints every replacement pair (heard<Tab>written)
        stt-cli --history [N] [--search QUERY] [--json]      prints recent dictations (default 20)
-       stt-cli --status [--json]                            prints active model, language, running state and counts
-       stt-cli --version                                    prints app version
+       stt-cli --status [--json]                            prints the active model, language, running state and counts
+       stt-cli --version                                    prints the app version
        stt-cli status [--json]                             prints the above and every setting, Open at Login, permissions
        stt-cli login on|off                                turns Open at Login on or off
        stt-cli start | stop                                starts STT in the background / quits it
@@ -46,8 +46,8 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
        stt-cli restore-words | restore-pairs               brings back removed built-in words / replacements
        stt-cli history [N] [--search QUERY] [--json]       as --history
-       stt-cli history deleted [N] [--json]                prints Recently Deleted (erased for ever after 30 days)
-       stt-cli history delete|recover|erase ID...          to Recently Deleted / back / for ever (from Recently Deleted)
+       stt-cli history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
+       stt-cli history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
        stt-cli history erase --all                         empties Recently Deleted
        stt-cli history text ID TEXT                        replaces a recording's text
        stt-cli history again ID [MODEL]                    transcribes a recording again (with another downloaded model)

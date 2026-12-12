@@ -116,8 +116,8 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) --list-words [--json]                        prints every word in the dictionary
            \(cliName) --list-pairs [--json]                        prints every replacement pair (heard<Tab>written)
            \(cliName) --history [N] [--search QUERY] [--json]      prints recent dictations (default 20)
-           \(cliName) --status [--json]                            prints active model, language, running state and counts
-           \(cliName) --version                                    prints app version
+           \(cliName) --status [--json]                            prints the active model, language, running state and counts
+           \(cliName) --version                                    prints the app version
            \(cliName) status [--json]                             prints the above and every setting, Open at Login, permissions
            \(cliName) login on|off                                turns Open at Login on or off
            \(cliName) start | stop                                starts STT in the background / quits it
@@ -133,8 +133,8 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
            \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
            \(cliName) history [N] [--search QUERY] [--json]       as --history
-           \(cliName) history deleted [N] [--json]                prints Recently Deleted (erased for ever after 30 days)
-           \(cliName) history delete|recover|erase ID...          to Recently Deleted / back / for ever (from Recently Deleted)
+           \(cliName) history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
+           \(cliName) history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
            \(cliName) history erase --all                         empties Recently Deleted
            \(cliName) history text ID TEXT                        replaces a recording's text
            \(cliName) history again ID [MODEL]                    transcribes a recording again (with another downloaded model)
