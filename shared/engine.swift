@@ -164,9 +164,10 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        let cues = timed.map { Cue(start: $0.start, end: max($0.end, $0.start + 0.5), text: replace(clean($0.text, language: spoken), pairs)) }
+        let cues = timed.map { Cue(start: $0.start, end: max($0.end, $0.start + 0.5), text: printable(replace(clean($0.text, language: spoken), pairs))) }
             .filter { !$0.text.isEmpty }
-        return (replace(clean(text, language: spoken), pairs), cues)
+        // Written forms come from the dictionary, which its window stores unchecked: printable() last.
+        return (printable(replace(clean(text, language: spoken), pairs)), cues)
     }
 
     // A sample of a piece back to the sample of the original sound it came from (a pause between two stretches maps to
