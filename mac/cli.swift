@@ -883,7 +883,8 @@ private func modelNamed(_ name: String) -> ASRModel? {
         let text = n.userInfo?["message"] as? String ?? ""
         let state = n.userInfo?["state"] as? String ?? ""
         MainActor.assumeIsolated {
-            print(text)
+            // A distributed notification anyone can post, so its text goes to stdout as every other string does: printable().
+            print(printable(text))
             heard = true
             if state == "installing" { installing = n.userInfo?["version"] as? String }
             if state == "error" { failed = true }
