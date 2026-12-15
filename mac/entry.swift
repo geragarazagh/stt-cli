@@ -930,6 +930,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func transcribeForShortcut(_ url: URL) async -> Result<String, Error> {
         guard current != nil else { return .failure(Failure.noModel) }
         let engine = self.engine
+        // A recognition like any other: a found update waits for it (idle), and does not quit the app under it.
+        working += 1
+        defer { working -= 1 }
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
                 do { c.resume(returning: .success(try engine.transcribe(try readMedia(url)))) } catch { c.resume(returning: .failure(error)) }
