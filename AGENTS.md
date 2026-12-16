@@ -26,6 +26,6 @@ Offline macOS dictation in plain Swift (AppKit, Core Data, `transcribe.cpp`) wit
 - **Same bundle id as the windowed STT** (`com.geragaraza.stt`): settings, models, history, iCloud store and permissions carry over; the two are alternatives (cask `conflicts_with`), never installed together.
 - **Settings never written for Sparkle**: automatic updates come from Info.plist only, so the windowed edition, sharing the defaults domain, stays asking.
 - **Settings change through the running app**, never by `defaults write`: the app holds them in memory and only it sends synced keys to iCloud with their time.
-- **Security**: every CLI mode refuses when it is its own responsible program (`answersForItself()`); the socket takes only this signed binary; every string to stdout or the pasteboard passes `printable()`.
-- **Offline**: network only for a model the person asked for (SHA-256 verified) and Sparkle.
+- **Security**: every CLI mode but `--help` and `--version` refuses when it is its own responsible program (`answersForItself()`); the socket takes only this signed binary; every string to stdout or the pasteboard passes `printable()`.
+- **Offline**: network only for a model the person asked for (SHA-256 verified), Sparkle and, in signed builds, iCloud key-value sync of the synced settings.
 - **Not in /Applications**: installed where Spotlight does not index apps (Homebrew's Caskroom, `~/.local`), shown in Login Items by its name and icon.

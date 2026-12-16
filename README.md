@@ -42,7 +42,7 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli key [KEY] | cancel-key [KEY]                prints or sets the recording / cancel key (opt+cmd+space, cmd+esc)
        stt-cli paste-text|copy-text [on|off]               after recognition: paste into the app in front / leave on the clipboard
        stt-cli pause-media|mute-sound [on|off]             while recording: pause what plays / mute the sound
-       stt-cli subtitles [on|off]                          also an .srt beside the text of a file (Shortcuts and the app)
+       stt-cli subtitles [on|off]                          the windowed STT's Save Subtitles, synced; here use --srt
        stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
        stt-cli restore-words | restore-pairs               brings back removed built-in words / replacements
        stt-cli history [N] [--search QUERY] [--json]       as --history

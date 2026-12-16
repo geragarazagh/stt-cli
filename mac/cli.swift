@@ -129,7 +129,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) key [KEY] | cancel-key [KEY]                prints or sets the recording / cancel key (opt+cmd+space, cmd+esc)
            \(cliName) paste-text|copy-text [on|off]               after recognition: paste into the app in front / leave on the clipboard
            \(cliName) pause-media|mute-sound [on|off]             while recording: pause what plays / mute the sound
-           \(cliName) subtitles [on|off]                          also an .srt beside the text of a file (Shortcuts and the app)
+           \(cliName) subtitles [on|off]                          the windowed STT's Save Subtitles, synced; here use --srt
            \(cliName) keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
            \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
            \(cliName) history [N] [--search QUERY] [--json]       as --history

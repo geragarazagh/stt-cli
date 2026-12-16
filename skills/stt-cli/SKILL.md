@@ -33,7 +33,7 @@ Grants: System Settings > Privacy & Security > Microphone (recording) and Access
 - `stt-cli models [--json]`; `stt-cli model [whisper|parakeet]` (downloads first if needed, waits, ^C cancels); `stt-cli model cancel`; `stt-cli model delete NAME`.
 - `stt-cli language [CODE|auto]`, `stt-cli language --list` (the model's languages; Parakeet detects the language itself).
 - `stt-cli key [KEY]`, `stt-cli cancel-key [KEY]`: for example `opt+cmd+space`, `cmd+esc`, `ctrl+f5`; the key needs ⌘, ⌥ or ⌃ (F-keys alone are fine; the cancel key may be plain `esc`).
-- `stt-cli paste-text|copy-text|pause-media|mute-sound|subtitles [on|off]`.
+- `stt-cli paste-text|copy-text|pause-media|mute-sound [on|off]`; `stt-cli subtitles [on|off]` is the windowed STT's switch, synced to it through iCloud, and changes nothing here (subtitles: `stt-cli --srt FILE`).
 - `stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]`: how long history is kept; a choice that deletes recordings says how many and needs `--yes`.
 - `stt-cli start`, `stt-cli stop`, `stt-cli login on|off`, `stt-cli update` (also checks daily by itself), `stt-cli --version`.
 
@@ -51,7 +51,7 @@ stt-cli --toggle                          # starts or stops a recording, as the 
 
 ```sh
 stt-cli --list-words; stt-cli --list-pairs
-stt-cli --add-word "Cloudflare"; stt-cli --add-pair "клаудфлер" "Cloudflare"
+stt-cli --add-word "Cloudflare"; stt-cli --add-pair "вордпресс" "WordPress"
 stt-cli --remove-word "OldTerm"; stt-cli --remove-pair "oldheard"
 stt-cli restore-words; stt-cli restore-pairs   # bring back removed built-in entries
 ```

@@ -295,11 +295,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-transcribe.cpp itself is MIT-licensed; see `LICENSE`.
+transcribe.cpp itself is MIT-licensed; see `vendor/LICENSE`.
 
 ## Models, downloaded only when a person chooses one
 
-No model is in the app or in this repository. Each is the GGUF conversion by handy-computer, downloaded from Hugging Face at a fixed revision.
+No speech recognition model is in the app or in this repository (the Silero VAD model above is). Each is the GGUF conversion by handy-computer, downloaded from Hugging Face at a fixed revision.
 
 | In the app | Conversion | Original | License |
 |---|---|---|---|
