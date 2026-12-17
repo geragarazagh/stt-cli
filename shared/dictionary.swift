@@ -171,10 +171,17 @@ let presetPairs: [(heard: String, written: String)] = [
         return (true, "Removed: \(old.heard) → \(old.written)")
     }
 
+    // What a field holds, as the dictionary stores it: without the control and direction marks a paste can bring and at most
+    // 200 characters (Unicode scalars, as problem counts). One string beyond that (problem, store.swift valid) had the person's other devices refuse the whole list.
+    static func tidy(_ s: String) -> String {
+        String(String.UnicodeScalarView(printable(s).trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(200)))
+            .trimmingCharacters(in: .whitespaces)
+    }
+
     // Trimmed, no empty ones, no repeats (the first spelling wins).
     static func clean(_ list: [String]) -> [String] {
         var seen = Set<String>()
-        return list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        return list.map(tidy).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
 }
 
