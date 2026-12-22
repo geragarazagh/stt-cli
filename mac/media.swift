@@ -61,8 +61,10 @@ final class Mute {
 
     func recoverAfterCrash() {
         guard let was = UserDefaults.standard.object(forKey: flag) else { return }
-        // By its name when it is connected; a version before this one wrote only that something was muted.
-        if let d = (was as? String).flatMap(device(named:)) ?? output { _ = set(d, false) }
+        // By its name; not connected now, it waits for a launch when it is, and no other device is touched. A version before
+        // this one wrote only that something was muted.
+        if let uid = was as? String { guard let d = device(named: uid) else { return }; _ = set(d, false) }
+        else if let d = output { _ = set(d, false) }
         UserDefaults.standard.removeObject(forKey: flag)
     }
 }
@@ -81,7 +83,8 @@ final class Media {
 
     // playing.dylib runs in perl with STT's Microphone and Accessibility: only as this app's maker signed it. A build with no
     // team (from source) has nothing to compare with.
-    private static let library: String? = {
+    // Looked at each time: perl reads the file anew at every recording.
+    private static var library: String? {
         guard let path = Bundle.main.path(forResource: "playing", ofType: "dylib") else { return nil }
         var me: SecCode?, mine: SecStaticCode?, info: CFDictionary?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
@@ -92,7 +95,7 @@ final class Media {
               SecRequirementCreateWithString("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString, [], &wanted) == errSecSuccess,
               SecStaticCodeCheckValidity(its, SecCSFlags(rawValue: kSecCSStrictValidate), wanted) == errSecSuccess else { return nil }
         return path
-    }()
+    }
 
     private var somethingPlays: Bool {
         guard let library = Self.library else { return somethingSounds }

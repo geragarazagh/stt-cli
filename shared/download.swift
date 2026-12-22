@@ -22,6 +22,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var file: FileHandle?
     private var got: Int64 = 0
     private var failures = 0
+    private var refusal: String?   // what the server answered instead of the file; the error is then our own cancelling
     // Set at once from any thread: Cancel's own work waits in the queue behind the checksum of a gigabyte, which would
     // otherwise end by putting the file in place.
     private let lock = NSLock(); private var ended = false
@@ -69,7 +70,8 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive r: URLResponse, completionHandler c: @escaping (URLSession.ResponseDisposition) -> Void) {
         let code = (r as? HTTPURLResponse)?.statusCode ?? 0
         // The server is busy, not without the file: tried again like a broken line (didCompleteWithError).
-        if code == 429 || (500..<600).contains(code) { c(.cancel); return }
+        if code == 429 || (500..<600).contains(code) { refusal = "HTTP \(code)"; c(.cancel); return }
+        refusal = nil
         do {
             guard code == 200 || code == 206 else { throw NSError(domain: "HTTP \(code)", code: code) }
             let h = try FileHandle(forWritingTo: part)
@@ -110,7 +112,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if failures > 12 {
             stopped = true
             session?.invalidateAndCancel()
-            done("\(url)\n\(e.map { "\($0)" } ?? "\(got) of \(size) bytes")")
+            done("\(url)\n\(refusal ?? e.map { "\($0)" } ?? "\(got) of \(size) bytes")")
             return
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + Double(min(failures * 5, 30))) { self.start() }
