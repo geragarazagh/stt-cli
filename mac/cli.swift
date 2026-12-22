@@ -693,6 +693,7 @@ func keepWord(_ k: Keep) -> String {
     case "stop":
         guard tail.isEmpty else { fail(usage) }
         others().forEach { $0.terminate() }
+        if !wait(2, { others().isEmpty }) { FileHandle.standardError.write(Data("Waiting for STT to finish the dictation…\n".utf8)) }
         // A dictation whose text is being made is finished and pasted first (applicationShouldTerminate, two minutes at most).
         if !wait(130, { others().isEmpty }) { others().forEach { $0.forceTerminate() } }
         guard wait(5, { others().isEmpty }) else { fail("STT did not quit.") }

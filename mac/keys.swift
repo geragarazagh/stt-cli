@@ -94,6 +94,12 @@ func takenByMacOS(_ s: Shortcut) -> Bool {
     }
 }
 
+/// Shortcuts most apps live by (⌘C, ⌘Z, ⇧⌘S): taken for the recording key they would stop working everywhere.
+func usedByApps(_ s: Shortcut) -> Bool {
+    guard s.mods == cmdKey || s.mods == cmdKey | shiftKey else { return false }
+    return s.key == kVK_Return || "CVXZASQWNOPFTHM,`".contains(keyName(s.key))
+}
+
 // Carbon's handler is a C function and can capture nothing.
 private var onHotKey: ((TimeInterval) -> Void)?
 private var onHotKeyUp: ((TimeInterval) -> Void)?
@@ -144,6 +150,7 @@ private var onHotKeyUp: ((TimeInterval) -> Void)?
         }
         // STT pastes with it, and would hear its own press.
         if new.mods == cmdKey, new.key == keyCode(of: "v") { return "STT pastes with ⌘V" }
+        if usedByApps(new) { return "Apps use this shortcut" }
         let d = UserDefaults.standard
         if cancel {
             if new == shortcut { return "Already in use" }
