@@ -8,7 +8,7 @@
 //   is on another device simply has no audioURL.
 // - The folder appears with the first record and nothing is created before (a person who never dictates gets nothing).
 // - Keep: all, the last N, N days (30 by default, his word 2026-11-11: «как у всех стандартных приложений, месяц»), or
-//   never (no history at all); a synced setting, like the language. What the setting no longer allows is erased
+//   never (no history at all); each Mac its own (store.swift, synced). What the setting no longer allows is erased
 //   outright: the person chose the period.
 // - Delete moves a record to Recently Deleted for 30 days, as Voice Memos does (his choice 2026-11-11); Recover brings
 //   it back; Delete Forever, Delete All and the 30 days erase the row and its audio together. Purging runs after every
@@ -31,8 +31,8 @@ let historyFolder = appFolder.appendingPathComponent("History", isDirectory: tru
     @NSManaged var edited: Date?         // last edit of the text by hand; brief F's merge uses it
     @NSManaged var removed: Date?        // in Recently Deleted since then; nil = in the list («deleted» is NSManagedObject's own)
 
-    // Cancelled before it was transcribed: sound, and no text yet.
-    var notTranscribed: Bool { (text ?? "").isEmpty && audio != nil }
+    // Cancelled, cut off or failed before it was transcribed: sound, and no text yet.
+    var notTranscribed: Bool { text == nil && audio != nil }   // an emptied text is the person's own
 
     // The audio, if this device has it.
     // Only a name of the form <uuid>.m4a counts: the row may come from elsewhere one day (brief F syncs rows), and a
@@ -44,7 +44,7 @@ let historyFolder = appFolder.appendingPathComponent("History", isDirectory: tru
     }
 }
 
-// How much history a person keeps. Stored as a short string in the synced key `historyKeep`.
+// How much history a person keeps. Stored as a short string under the key `historyKeep`, on this Mac only.
 enum Keep: Equatable {
     case all, last(Int), days(Int), never
     static let key = "historyKeep"   // nosemgrep (the name of a settings key, not a secret)
@@ -106,6 +106,8 @@ enum KeepMenu {
         let c = NSPersistentContainer(name: "History", managedObjectModel: History.model)
         let d = NSPersistentStoreDescription(url: url)
         d.shouldAddStoreAsynchronously = false
+        // Delete Forever: SQLite otherwise only marks the space free, and the words stay readable in the file.
+        d.setValue("ON" as NSString, forPragmaNamed: "secure_delete")
         c.persistentStoreDescriptions = [d]
         var failed: Error?
         c.loadPersistentStores { _, e in failed = e }
@@ -138,14 +140,33 @@ enum KeepMenu {
     // A finished dictation. samples: 16 kHz mono, as the engine got them; kept as AAC in .m4a (about 0.25 MB a minute).
     @discardableResult
     func add(text: String, samples: [Float], model: String, language: String?) -> Recording? {
-        guard keep != .never, !text.isEmpty, let ctx = open(create: true)?.viewContext else { return nil }
+        guard keep != .never, !text.isEmpty, open(create: true) != nil else { return nil }
         let id = UUID()
+        return insert(id, saved: writeAudio(samples, to: historyFolder.appendingPathComponent(id.uuidString + ".m4a")),
+                      text: text, samples: samples, model: model, language: language)
+    }
+
+    // The same with the sound encoded off the main thread: a dictation of some minutes held it for as long as the encoding
+    // took, and the ⌘V of its own text, due 60 ms after delivery, waited behind it. `done` on the main thread.
+    func add(text: String, samples: [Float], model: String, language: String?, done: @escaping @MainActor (Recording?) -> Void) {
+        guard keep != .never, !text.isEmpty, open(create: true) != nil else { done(nil); return }
+        let id = UUID(), url = historyFolder.appendingPathComponent(id.uuidString + ".m4a")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let saved = writeAudio(samples, to: url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { done(self.insert(id, saved: saved, text: text, samples: samples, model: model, language: language)) }
+            }
+        }
+    }
+
+    private func insert(_ id: UUID, saved: Bool, text: String, samples: [Float], model: String, language: String?) -> Recording? {
         let name = id.uuidString + ".m4a"
-        let saved = writeAudio(samples, to: historyFolder.appendingPathComponent(name))
+        guard let ctx = open(create: true)?.viewContext else { return nil }
         let r = Recording(context: ctx)
         r.id = id; r.created = Date(); r.duration = Double(samples.count) / 16000
         r.text = text; r.model = model; r.language = language; r.audio = saved ? name : nil
-        save()
+        // Without its row (a full disk, a damaged store) the sound would lie there where nothing shows or erases it.
+        guard save() else { try? FileManager.default.removeItem(at: historyFolder.appendingPathComponent(name)); return nil }
         purge()
         return r
     }
@@ -156,17 +177,29 @@ enum KeepMenu {
     static func keepsCancelled(samples: Int, keep: Keep) -> Bool { keep != .never && samples >= 16000 }
 
     @discardableResult
-    func addCancelled(samples: [Float], model: String, language: String?) -> Recording? {
+    func addCancelled(samples: [Float], model: String, language: String?, said: Date = Date()) -> Recording? {
         guard History.keepsCancelled(samples: samples.count, keep: keep), let ctx = open(create: true)?.viewContext else { return nil }
         let id = UUID(), name = id.uuidString + ".m4a"
         // Without its sound the row would be empty for ever.
         guard writeAudio(samples, to: historyFolder.appendingPathComponent(name)) else { tidy(); return nil }
         let r = Recording(context: ctx), now = Date()
-        r.id = id; r.created = now; r.removed = now; r.duration = Double(samples.count) / 16000
+        r.id = id; r.created = said; r.removed = now; r.duration = Double(samples.count) / 16000
         r.model = model; r.language = language; r.audio = name
-        save()
+        guard save() else { try? FileManager.default.removeItem(at: historyFolder.appendingPathComponent(name)); return nil }
         purge()
         return r
+    }
+
+    // At launch: dictations an earlier run did not live to finish (unfinished.swift) go to Recently Deleted. How many.
+    func takeUnfinished(model: String, language: String?) -> Int {
+        var n = 0
+        for (url, samples, at) in Unfinished.left() {
+            let kept = addCancelled(samples: samples, model: model, language: language, said: at) != nil
+            if kept { n += 1 }
+            // Too short to miss or history off: nothing to wait for. Not kept for another reason: tried again at the next launch.
+            if kept || !History.keepsCancelled(samples: samples.count, keep: keep) { Unfinished.remove(url) }
+        }
+        return n
     }
 
     func edit(_ r: Recording, text: String) {
@@ -189,11 +222,10 @@ enum KeepMenu {
     // For ever: the rows and their audio; the caller has asked the person once.
     func erase(_ rs: [Recording]) {
         guard let ctx = context else { return }
-        for r in rs {
-            if let u = r.audioURL { try? FileManager.default.removeItem(at: u) }
-            ctx.delete(r)
-        }
-        save()
+        let sounds = rs.compactMap(\.audioURL)
+        rs.forEach(ctx.delete)
+        guard save() else { return }   // the texts are still there, and so is their sound
+        for u in sounds { try? FileManager.default.removeItem(at: u) }
         tidy()
     }
 
@@ -244,9 +276,9 @@ enum KeepMenu {
         try? FileManager.default.removeItem(at: historyFolder)
     }
 
-    private func save() {
-        guard let ctx = context, ctx.hasChanges else { return }
-        do { try ctx.save() } catch { NSLog("STT history: %@", error.localizedDescription); ctx.rollback() }
+    @discardableResult private func save() -> Bool {
+        guard let ctx = context, ctx.hasChanges else { return true }
+        do { try ctx.save(); return true } catch { NSLog("STT history: %@", error.localizedDescription); ctx.rollback(); return false }
     }
 }
 

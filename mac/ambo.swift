@@ -67,6 +67,9 @@ private final class Coming {
         ready()
     }
 
+    /// Sound from a phone is still coming: an update waits for it.
+    var receiving: Bool { !coming.isEmpty }
+
     func ready() { say(["is": "ready", "model": app.current != nil]) }
 
     func close() {
@@ -234,29 +237,35 @@ extension App {
 
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
-    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?) {
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, saved: Unfinished? = nil) {
         working += 1; dictating += 1
-        let first = engine, second = self.second, two = secondLoaded, model = current?.id ?? ""
+        let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         first.queue.async(group: group) {
-            do { text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
+            do { if !first.loaded, let m { try first.load(path: m.path.path) }; text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
         }
         if two {
             second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { words = second.words } }
         }
         group.notify(queue: .main) { [self] in
-            working -= 1; dictating -= 1
             secondDone()
             var d: [String: Any] = id.map { ["id": $0] } ?? [:]
             if let failure {
                 report(L("Transcription failed"), "\(failure)")
-                _ = History.shared.addCancelled(samples: pcm, model: model, language: nil)   // the words are not lost with the reading
+                _ = History.shared.addCancelled(samples: pcm, model: model, language: language)   // the words are not lost with the reading
+                saved?.discard()
+                working -= 1; dictating -= 1
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
                 d["is"] = "text"; d["text"] = text
                 d["marked"] = marked(text, second: words, doubts: two) { replace($0, pairs) }
-                if !text.isEmpty { History.shared.add(text: text, samples: pcm, model: model, language: UserDefaults.standard.string(forKey: "language")) }
+                // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
+                if text.isEmpty, pcm.count >= 5 * 16000 { _ = History.shared.addCancelled(samples: pcm, model: model, language: language) }
+                History.shared.add(text: text, samples: pcm, model: model, language: language) { _ in
+                    saved?.discard()
+                    self.working -= 1; self.dictating -= 1
+                }
             }
             handOut(text)
             l.say(d)

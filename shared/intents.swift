@@ -17,6 +17,7 @@ import Foundation
     func startFromOutside() -> LocalizedStringResource?
     func stopFromOutside() async -> String
     var isRecording: Bool { get }
+    var isStopping: Bool { get }
     func transcribeForShortcut(_ url: URL) async -> Result<String, Error>
 }
 
@@ -48,6 +49,8 @@ struct StartRecording: AppIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         guard let app = host else { throw STTError(localizedStringResource: "STT is not ready yet.") }
+        // The third of a second in which the recording before this one ends: it was answered as if this one had begun.
+        while app.isStopping { try await Task.sleep(nanoseconds: 50_000_000) }
         if let problem = app.startFromOutside() { throw STTError(localizedStringResource: problem) }
         return .result()
     }
