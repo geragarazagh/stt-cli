@@ -315,7 +315,7 @@ private func isRunning() -> Bool {
     let paths = subtitles ? Array(rest.dropFirst()) : rest
     guard !paths.isEmpty else { fail("No file given.") }
     guard let m = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) ?? models.first(where: { $0.isHere })
-    else { fail("No model: choose one first: \(cliName) model whisper") }
+    else { fail("No model: choose one of \(cliName) models") }
     let e = cliEngine(m)
     var failed = false
     for (i, path) in paths.enumerated() {
@@ -624,11 +624,6 @@ func keepWord(_ k: Keep) -> String {
     return k.string
 }
 
-private func modelNamed(_ name: String) -> ASRModel? {
-    let n = name.lowercased()
-    return models.first { $0.id.lowercased() == n || $0.title.lowercased() == n }
-}
-
 @MainActor func newCommand(_ cmd: String, _ tail: [String], usage: String) -> Never {
     switch cmd {
     case "status":
@@ -706,7 +701,7 @@ private func modelNamed(_ name: String) -> ASRModel? {
         case "--list"?:
             guard tail.count == 1 else { fail(usage) }
             let m = models.first { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }
-            guard let m else { fail("No model: the languages depend on it. \(cliName) model whisper") }
+            guard let m else { fail("No model: the languages depend on it. Choose one of \(cliName) models") }
             if m.languages.isEmpty { print("auto\t\(m.title) detects the language itself"); exit(0) }
             let en = Locale(identifier: "en")
             print("auto\tAutomatic")
@@ -876,7 +871,7 @@ private func modelNamed(_ name: String) -> ASRModel? {
         guard x.isHere else { fail("\(x.title) is not downloaded: \(cliName) model \(x.title.lowercased())") }
         m = x
     } else {
-        guard let x = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) else { fail("No model: \(cliName) model whisper") }
+        guard let x = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) else { fail("No model: choose one of \(cliName) models") }
         m = x
     }
     let e = cliEngine(m)

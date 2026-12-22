@@ -21,7 +21,8 @@ If it is missing, install with `brew install geragarazagh/tap/stt-cli`. If `--he
 
 ```sh
 stt-cli start               # runs in the background, nothing on screen
-stt-cli model whisper       # downloads Whisper (886 MB) and uses it; macOS then asks for Microphone and Accessibility
+stt-cli models              # what there is: name, size, downloaded, in use; the first hears best
+stt-cli model NAME          # downloads it if needed and uses it; macOS then asks for Microphone and Accessibility
 stt-cli login on            # Open at Login; shows as «STT» in System Settings > General > Login Items
 stt-cli status              # everything below, plus permissions and the last problem
 ```
@@ -30,8 +31,8 @@ Grants: System Settings > Privacy & Security > Microphone (recording) and Access
 
 ## Settings
 
-- `stt-cli models [--json]`; `stt-cli model [whisper|parakeet]` (downloads first if needed, waits, ^C cancels); `stt-cli model cancel`; `stt-cli model delete NAME`.
-- `stt-cli language [CODE|auto]`, `stt-cli language --list` (the model's languages; Parakeet detects the language itself).
+- `stt-cli models [--json]`; `stt-cli model [NAME]` (downloads first if needed, waits, ^C cancels); `stt-cli model cancel`; `stt-cli model delete NAME`.
+- `stt-cli language [CODE|auto]`, `stt-cli language --list` (the model's languages; some detect the language themselves).
 - `stt-cli key [KEY]`, `stt-cli cancel-key [KEY]`: for example `opt+cmd+space`, `cmd+esc`, `ctrl+f5`; the key needs ⌘, ⌥ or ⌃ (F-keys alone are fine; the cancel key may be plain `esc`).
 - `stt-cli paste-text|copy-text|pause-media|mute-sound [on|off]`; `stt-cli subtitles [on|off]` is the windowed STT's switch, synced to it through iCloud, and changes nothing here (subtitles: `stt-cli --srt FILE`).
 - `stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]`: how long history is kept; a choice that deletes recordings says how many and needs `--yes`.
@@ -56,7 +57,7 @@ stt-cli --remove-word "OldTerm"; stt-cli --remove-pair "oldheard"
 stt-cli restore-words; stt-cli restore-pairs   # bring back removed built-in entries
 ```
 
-- Words feed Whisper's prompt: keep the personal list short (about 10-30 frequent names). Parakeet ignores words and uses replacements only.
+- Words feed the model's prompt: keep the personal list short (about 10-30 frequent names). A model that takes no words uses replacements only.
 - Replacements run after recognition on every model and match Russian and Ukrainian case endings on Cyrillic heard forms.
 - Never add a heard form that is also an ordinary word (`тему`, `сигнал`). Check `--list-pairs` before adding.
 
@@ -69,7 +70,7 @@ stt-cli history delete ID...                   # to Recently Deleted (an id or i
 stt-cli history recover ID...
 stt-cli history erase ID... | history erase --all   # forever, from Recently Deleted only
 stt-cli history text ID "new text"
-stt-cli history again ID [whisper|parakeet]    # transcribe the kept audio again
+stt-cli history again ID [MODEL]    # transcribe the kept audio again
 ```
 
 ## Storage and source

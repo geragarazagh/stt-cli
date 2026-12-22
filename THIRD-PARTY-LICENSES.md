@@ -299,9 +299,10 @@ transcribe.cpp itself is MIT-licensed; see `vendor/LICENSE`.
 
 ## Models, downloaded only when a person chooses one
 
-No speech recognition model is in the app or in this repository (the Silero VAD model above is). Each is the GGUF conversion by handy-computer, downloaded from Hugging Face at a fixed revision.
+No speech recognition model is in the app or in this repository (the Silero VAD model above is). Each is a GGUF conversion, downloaded from a fixed address and checked against a fixed SHA-256.
 
 | In the app | Conversion | Original | License |
 |---|---|---|---|
-| Whisper | https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf | openai/whisper-large-v3-turbo | MIT |
+| TheWhisper | https://github.com/geragarazagh/stt/releases/tag/models, converted to GGUF and quantized to Q8_0 from the checkpoint of 2026-11-19 | TheStageAI/thewhisper-large-v3-turbo, trained further from openai/whisper-large-v3-turbo (MIT) | CC-BY-4.0 |
+| Whisper (only where it was already downloaded) | https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf | openai/whisper-large-v3-turbo | MIT |
 | Parakeet | https://huggingface.co/handy-computer/parakeet-ultra-gguf | moondream/parakeet-ultra, trained further from nvidia/parakeet-tdt-0.6b-v3 | CC-BY-4.0 |

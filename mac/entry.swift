@@ -467,7 +467,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         mute.recoverAfterCrash()
         removeRetiredModels()
         // A .part file lives only while the app runs; a crash can leave one behind.
-        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
         keys = Keys(pressed: { [weak self] in self?.pressed() }, released: { [weak self] in self?.released() })
         if let p = keys.problem { report(p, "") }
         keys.onChange = { [weak self] in self?.syncTapState() }
@@ -485,7 +485,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if AXIsProcessTrusted() { tryTap() }
         control.toggle = { [weak self] in
             guard let self else { return "STT is not ready." }
-            if self.current == nil && !self.recording { return "No model: choose one with \(cliName) model whisper." }
+            if self.current == nil && !self.recording { return "No model: choose one of \(cliName) models." }
             DispatchQueue.main.async { self.pressed() }
             return "ok"
         }
@@ -564,7 +564,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if recording || stopping { _ = recorder.stop(); soundBack() }
         control.stop()
         download?.cancel()
-        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
         ambo?.close()
         engine.queue.sync { engine.release() }
         second.queue.sync { second.release() }
@@ -684,7 +684,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             applyLanguage()
             return "ok language: auto"
         }
-        guard let m = current else { return "No model: the languages depend on it. Choose one with \(cliName) model whisper." }
+        guard let m = current else { return "No model: the languages depend on it. Choose one of \(cliName) models." }
         guard !m.languages.isEmpty else { return "\(m.title) detects the language itself and takes no choice: only auto." }
         guard m.languages.contains(code) else { return "\(m.title) has no language «\(code)»: \(cliName) language --list" }
         Store.shared.set(code, "language")
@@ -704,15 +704,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return "ok keep: \(keepWord(new))" + (gone > 0 ? " (\(gone) recordings deleted)" : "")
     }
 
-    func model(named name: String) -> ASRModel? {
-        let n = name.lowercased()
-        return models.first { $0.id.lowercased() == n || $0.title.lowercased() == n }
-    }
-
     // The window's model menu: a downloaded model is used at once; another one downloads first. The window asked
     // «Download Whisper? 886 MB»; the command is the yes, and its answer says the size.
     func useModel(_ name: String) -> String {
-        guard let m = model(named: name) else { return "No model «\(name)»: \(models.map { $0.title.lowercased() }.joined(separator: ", "))." }
+        guard let m = modelNamed(name) else { return "No model «\(name)»: \(models.map { $0.title.lowercased() }.joined(separator: ", "))." }
         if m.isHere {
             if m.id != current?.id || downloading != nil {
                 UserDefaults.standard.set(m.id, forKey: "model")
@@ -763,7 +758,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     func deleteModel(_ name: String) -> String {
-        guard let m = model(named: name) else { return "No model «\(name)»." }
+        guard let m = modelNamed(name) else { return "No model «\(name)»." }
         guard m.isHere else { return "\(m.title) is not downloaded." }
         if m.id == current?.id {
             UserDefaults.standard.removeObject(forKey: "model")
@@ -843,7 +838,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case "again" where args.count == 3:
             // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the
             // record takes the text and the model, as the window's again() did.
-            guard let m = model(named: args[1]) else { return "No model «\(args[1])»." }
+            guard let m = modelNamed( args[1]) else { return "No model «\(args[1])»." }
             let r = rs[0]
             History.shared.edit(r, text: args[2]); r.model = m.id; r.edited = nil
             try? r.managedObjectContext?.save()
@@ -864,7 +859,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func pressed(for l: AmboLink?) {
         if recording { finish(); return }
         if stopping { return }
-        guard current != nil else { report("No model", "choose one with \(cliName) model whisper"); return }
+        guard current != nil else { report("No model", "choose one of \(cliName) models"); return }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
         case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { _ in }; return

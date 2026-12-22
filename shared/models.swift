@@ -9,7 +9,10 @@ func L(_ s: String) -> String { NSLocalizedString(s, comment: "") }
 
 struct ASRModel {
     let id: String, title: String, languages: [String], file: String, revision: String, sha256: String, size: Int64
-    var url: URL { URL(string: "https://huggingface.co/handy-computer/\(id)-gguf/resolve/\(revision)/\(file)")! }
+    // Offered no longer, but whoever has the file goes on using it: it stays in the list while it is on the Mac.
+    var old = false
+    // A revision that is a whole address is where the file lies when handy-computer has no conversion of the model.
+    var url: URL { URL(string: revision.hasPrefix("https://") ? revision : "https://huggingface.co/handy-computer/\(id)-gguf/resolve/\(revision)/\(file)")! }
     var path: URL { modelsFolder.appendingPathComponent(file) }
     var isHere: Bool { FileManager.default.fileExists(atPath: path.path) }
 }
@@ -20,18 +23,37 @@ func sizeText(_ bytes: Int64) -> String {
 
 // The best model of each maker for dictation, named in plain words, biggest first: what a person
 // sees is the name, the size and whether it is here. Language codes are the models' own general.languages.
-let models: [ASRModel] = [
+var models: [ASRModel] { allModels.filter { !$0.old || $0.isHere } }
+
+private let whisperLanguages = "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu haw ha he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo yue zh".split(separator: " ").map(String.init)
+
+let allModels: [ASRModel] = [
+    // OpenAI's large-v3-turbo trained further by TheStage AI: the same size and speed, and on the author's 202 dictations 12 to 16 %
+    // fewer wrong words by two independent references (2026-12-22). Converted from their checkpoint of 2026-11-19 with
+    // transcribe.cpp's own tools, Q8_0, as handy-computer does.
+    ASRModel(id: "thewhisper-large-v3-turbo", title: "TheWhisper",
+             languages: whisperLanguages,
+             file: "thewhisper-large-v3-turbo-1119-Q8_0.gguf",
+             revision: "https://github.com/geragarazagh/stt/releases/download/models/thewhisper-large-v3-turbo-1119-Q8_0.gguf",
+             sha256: "d0dff8e4b79276027fc4aa1336c10c83b416ab476d5567e48c2343e6da82af69", size: 886385120),
     ASRModel(id: "whisper-large-v3-turbo", title: "Whisper",
-             languages: "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu haw ha he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo yue zh".split(separator: " ").map(String.init),
+             languages: whisperLanguages,
              file: "whisper-large-v3-turbo-Q8_0.gguf",
              revision: "5eaf945c7978e564bae5b28a5b1639dd93c2bfb1",
-             sha256: "b2e30cc286bc9f3aba4db9099fc7403543497c05ce7100d0d83091ddfd25a183", size: 886381760),
+             sha256: "b2e30cc286bc9f3aba4db9099fc7403543497c05ce7100d0d83091ddfd25a183", size: 886381760, old: true),
     ASRModel(id: "parakeet-ultra", title: "Parakeet",
              languages: [],   // it takes a language hint and ignores it: wrong hints changed nothing in 5 of 5 tests, it always detects
              file: "parakeet-ultra-Q8_0.gguf",
              revision: "39eeb55181f0d354fd934f06e92fd8d5037fed8e",
              sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59", size: 740363168),
 ]
+
+// A model by its id or the name in the list. «whisper» was the name of the main model until 2026-12-22 and stands in people's
+// scripts: with the old file gone it means the one that took its place.
+func modelNamed(_ name: String) -> ASRModel? {
+    let n = name.lowercased()
+    return models.first { $0.id.lowercased() == n || $0.title.lowercased() == n } ?? (n == "whisper" ? models.first : nil)
+}
 
 // ~/Library/Application Support/STT/models: plain files, easy to find and to delete by hand. It appears only with the first
 // download and goes with the last delete. The name comes from the bundle so a test build keeps to its own folder.
