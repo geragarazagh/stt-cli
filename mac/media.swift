@@ -11,6 +11,7 @@
 
 import CoreAudio
 import Foundation
+import Security
 
 private func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
@@ -25,7 +26,17 @@ private func read<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySel
 
 final class Mute {
     private var device: AudioObjectID?
-    private let flag = "mutedByApp"   // survives a crash: the next launch gives the sound back
+    private let flag = "mutedByApp"   // survives a crash: the next launch gives the sound back, to the device that was muted
+    private func name(_ d: AudioObjectID) -> String? {
+        read(d, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, nil as Unmanaged<CFString>?).flatMap { $0?.takeRetainedValue() as String? }
+    }
+    private func device(named uid: String) -> AudioObjectID? {
+        var a = address(kAudioHardwarePropertyTranslateUIDToDevice), d = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size), u = uid as CFString
+        let ok = withUnsafeMutablePointer(to: &u) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, UInt32(MemoryLayout<CFString>.size), $0, &size, &d)
+        }
+        return ok == noErr && d != kAudioObjectUnknown ? d : nil
+    }
 
     private func set(_ d: AudioObjectID, _ on: Bool) -> Bool {
         var a = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput), v: UInt32 = on ? 1 : 0
@@ -38,7 +49,7 @@ final class Mute {
         guard device == nil, let d = output,
               read(d, kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, UInt32(0)) == 0, set(d, true) else { return }
         device = d
-        UserDefaults.standard.set(true, forKey: flag)
+        if let uid = name(d) { UserDefaults.standard.set(uid, forKey: flag) } else { UserDefaults.standard.set(true, forKey: flag) }
     }
 
     func off() {
@@ -49,8 +60,9 @@ final class Mute {
     }
 
     func recoverAfterCrash() {
-        guard UserDefaults.standard.bool(forKey: flag) else { return }
-        if let d = output { _ = set(d, false) }
+        guard let was = UserDefaults.standard.object(forKey: flag) else { return }
+        // By its name when it is connected; a version before this one wrote only that something was muted.
+        if let d = (was as? String).flatMap(device(named:)) ?? output { _ = set(d, false) }
         UserDefaults.standard.removeObject(forKey: flag)
     }
 }
@@ -67,11 +79,27 @@ final class Media {
     private var paused = false
     private let play: Int32 = 0, pause: Int32 = 1   // MRCommand
 
+    // playing.dylib runs in perl with STT's Microphone and Accessibility: only as this app's maker signed it. A build with no
+    // team (from source) has nothing to compare with.
+    private static let library: String? = {
+        guard let path = Bundle.main.path(forResource: "playing", ofType: "dylib") else { return nil }
+        var me: SecCode?, mine: SecStaticCode?, info: CFDictionary?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
+              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String else { return path }
+        var its: SecStaticCode?, wanted: SecRequirement?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &its) == errSecSuccess, let its,
+              SecRequirementCreateWithString("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString, [], &wanted) == errSecSuccess,
+              SecStaticCodeCheckValidity(its, SecCSFlags(rawValue: kSecCSStrictValidate), wanted) == errSecSuccess else { return nil }
+        return path
+    }()
+
     private var somethingPlays: Bool {
+        guard let library = Self.library else { return somethingSounds }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         p.arguments = ["-e", #"use DynaLoader; my $l = DynaLoader::dl_load_file($ARGV[0], 0) or exit 3; my $s = DynaLoader::dl_find_symbol($l, "stt_playing") or exit 3; DynaLoader::dl_install_xsub("main::p", $s); main::p();"#,
-                       Bundle.main.path(forResource: "playing", ofType: "dylib") ?? ""]
+                       library]
         // An empty environment: perl runs code named by PERL5OPT and PERL5LIB, and its child would act with STT's
         // Microphone and Accessibility grants (security audit 2026-11-10). The script needs no variable.
         p.environment = [:]
