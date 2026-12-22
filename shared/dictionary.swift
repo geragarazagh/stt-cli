@@ -191,13 +191,24 @@ nonisolated(unsafe) private let compiled = NSCache<NSString, NSRegularExpression
 // Russian and Ukrainian case endings after it («клода», «клоду» → «Claude»), since a written name doesn't decline. Several
 // words match with any spaces or hyphens between them. A sentence that began with the heard form keeps its capital.
 func replace(_ text: String, _ pairs: [(heard: String, written: String)]) -> String {
-    var s = text
+    // «й» typed as и and its mark (a name copied from Finder or a PDF) is the same letter.
+    var s = text.precomposedStringWithCanonicalMapping
+    // What was put in stands as one private character until the end: a later pair must not read it as something a model
+    // wrote («клод» > Claude, then «claude» > «Claude AI», in one text both).
+    var put: [String] = []
     let ends = "(?:ами|ями|ові|еві|ом|ем|ой|ей|ах|ях|ам|ям|ов|ів|а|у|е|ы|и|і|ю|я|о)?"
-    for (heard, written) in pairs.sorted(by: { $0.heard.count > $1.heard.count }) {
-        let parts = heard.split(whereSeparator: { $0 == " " || $0 == "-" }).map { NSRegularExpression.escapedPattern(for: String($0)) }
+    // «фигма» declines by losing its last letter: «в фигме», «фигмой».
+    let after = "(?:ами|ями|ою|ею|ой|ей|ах|ях|ам|ям|а|у|е|ы|и|і|ю|я)"
+    for (h, written) in pairs.sorted(by: { $0.heard.count > $1.heard.count }) {
+        let heard = h.precomposedStringWithCanonicalMapping
+        var parts = heard.split(whereSeparator: { $0 == " " || $0 == "-" }).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !parts.isEmpty, !written.isEmpty else { continue }
         let cyrillic = heard.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
-        let pattern = "(?<![\\p{L}\\p{N}])" + parts.joined(separator: "[\\s-]+") + (cyrillic ? ends : "") + "(?![\\p{L}\\p{N}])"
+        var tail = cyrillic ? ends : ""
+        if cyrillic, let l = parts.last, l.count >= 4, let c = l.lowercased().last, "ая".contains(c) { parts[parts.count - 1] = String(l.dropLast()); tail = after }
+        // Chinese, Japanese and Thai put no space between words: there a heard form begins and ends wherever it stands.
+        let open = heard.unicodeScalars.first.map(unspaced) == true, shut = heard.unicodeScalars.last.map(unspaced) == true
+        let pattern = (open ? "" : "(?<![\\p{L}\\p{N}])") + parts.joined(separator: "[\\s-]+") + tail + (shut ? "" : "(?![\\p{L}\\p{N}])")
         let known = compiled.object(forKey: pattern as NSString)   // 700 pairs took 0.1 s to compile, once for every subtitle
         guard let rx = known ?? (try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)) else { continue }
         if known == nil { compiled.setObject(rx, forKey: pattern as NSString) }
@@ -208,8 +219,18 @@ func replace(_ text: String, _ pairs: [(heard: String, written: String)]) -> Str
                 let before = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
                 if before.isEmpty || ".?!…".contains(before.last!) { w = w.prefix(1).uppercased() + w.dropFirst() }
             }
-            s.replaceSubrange(r, with: w)
+            put.append(w)
+            s.replaceSubrange(r, with: String(Character(UnicodeScalar(0xF0000 + put.count - 1)!)))
         }
     }
-    return s
+    var out = ""
+    for u in s.unicodeScalars { if (0xF0000..<0xF0000 + UInt32(put.count)).contains(u.value) { out += put[Int(u.value) - 0xF0000] } else { out.unicodeScalars.append(u) } }
+    return out
+}
+
+private func unspaced(_ u: Unicode.Scalar) -> Bool {
+    switch u.value {
+    case 0x0E00...0x0E7F, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF: return true
+    default: return false
+    }
 }
