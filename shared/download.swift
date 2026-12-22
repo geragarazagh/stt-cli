@@ -21,7 +21,14 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var task: URLSessionDataTask?
     private var file: FileHandle?
     private var got: Int64 = 0
-    private var failures = 0, stopped = false
+    private var failures = 0
+    // Set at once from any thread: Cancel's own work waits in the queue behind the checksum of a gigabyte, which would
+    // otherwise end by putting the file in place.
+    private let lock = NSLock(); private var ended = false
+    private var stopped: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return ended }
+        set { lock.lock(); ended = newValue; lock.unlock() }
+    }
     private let progress: @Sendable (Double) -> Void
     private let done: @Sendable (String?) -> Void   // nil = the file is in place
 
@@ -37,8 +44,8 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     func cancel() {
+        stopped = true
         queue.addOperation {
-            self.stopped = true
             self.task?.cancel()
             self.closeFile()
             self.session?.invalidateAndCancel()
@@ -61,6 +68,8 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive r: URLResponse, completionHandler c: @escaping (URLSession.ResponseDisposition) -> Void) {
         let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+        // The server is busy, not without the file: tried again like a broken line (didCompleteWithError).
+        if code == 429 || (500..<600).contains(code) { c(.cancel); return }
         do {
             guard code == 200 || code == 206 else { throw NSError(domain: "HTTP \(code)", code: code) }
             let h = try FileHandle(forWritingTo: part)
@@ -76,14 +85,18 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive d: Data) {
+        guard !stopped else { return }   // what was still on its way
         do {
             try file?.write(contentsOf: d)
             got += Int64(d.count)
             failures = 0
             progress(Double(got) / Double(size))
         } catch {
+            // A full disk: the part goes, or up to a gigabyte would hold the room the next try needs.
             stopped = true
-            t.cancel()
+            closeFile()
+            session?.invalidateAndCancel()
+            try? FileManager.default.removeItem(at: part)
             done("\(part.path)\n\(error)")
         }
     }
@@ -107,6 +120,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session?.finishTasksAndInvalidate()
         do {
             let h = try sha256(of: part)
+            guard !stopped else { try? FileManager.default.removeItem(at: part); return }
             guard h == sha else {
                 try? FileManager.default.removeItem(at: part)
                 done("\(url)\nSHA-256 \(h)")
