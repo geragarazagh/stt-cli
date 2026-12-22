@@ -1,0 +1,71 @@
+#!/bin/bash
+# Tests Engine.readAhead (shared/engine.swift): a dictation read while it is still being said gives the same text, from the
+# same prompts, as one read whole; Cancel, another recording, a changed language and an error never mix two of them.
+# The native library is replaced by stand-ins (a voice detector by loudness, a model that names the numbers in the sound),
+# so it needs no app and no framework, and runs on Linux too.
+#   tests/read-ahead
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/stubs.swift" <<'SWIFT'
+import Foundation
+// stand-ins for vendor/: a voice detector by loudness, a "model" that says what words are in the sound
+struct Seg { let t0Ms: Int64, t1Ms: Int64, text: String }
+struct Run { let text: String, language: String?, segments: [Seg] }
+struct VadOptions { init(minSilenceMs: Int32, speechPadMs: Int32, maxSpeechMs: Int32) {} }
+struct VSeg { let startSample: Int64, endSample: Int64 }
+final class VadSession { func run(_ p: [Float], options: VadOptions) throws -> (segments: [VSeg], x: Int) {
+    var out: [VSeg] = []; var i = 0
+    while i < p.count { if p[i] == 0 { i += 1; continue }
+        var j = i, zero = 0; let from = i
+        while j < p.count, zero < 4800, j - from < 480000 { zero = p[j] == 0 ? zero + 1 : 0; j += 1 }
+        let end = j - zero; out.append(VSeg(startSample: Int64(max(Int(out.last?.endSample ?? 0), from - 1920)), endSample: Int64(min(p.count, end + 1920)))); i = j }
+    return (out, 0) } }
+struct WhisperRunOptions { var initialPrompt: String? = nil, temperature: Float? = nil, temperatureInc: Float? = nil, seed: Int? = nil }
+enum RunExtension { case whisper(WhisperRunOptions) }
+struct RunOptions { var language: String?; var family: RunExtension? = nil }
+nonisolated(unsafe) var log: [String] = [], failAt = -1
+final class Session { func run(_ p: [Float], options: RunOptions) throws -> Run {
+    if log.count == failAt { failAt = -1; throw Failure.noSound }
+    var pr = ""; if case .whisper(let o)? = options.family { pr = o.initialPrompt ?? "" }
+    var w: [String] = []; var last: Float = 0
+    for x in p where x != 0 && x != last { w.append("Слово\(Int(x))" + (Int(x) % 7 == 0 ? "." : "")); last = x }
+    log.append(pr + "|" + w.joined(separator: " "))
+    let t = w.joined(separator: " ")
+    return Run(text: t, language: "ru", segments: [Seg(t0Ms: 0, t1Ms: Int64(p.count / 16), text: t)]) } }
+final class Model { let arch = "whisper"; init(path: String) throws {}; func session() throws -> Session { Session() }
+    func vadSession() throws -> VadSession { VadSession() }; func tokenize(_ s: String) throws -> [Int] { Array(repeating: 0, count: s.count / 3) } }
+final class Store { nonisolated(unsafe) static let shared = Store(); func set(_ v: Any?, _ k: String) {}; func object(_ k: String) -> Any? { nil } }
+SWIFT
+cat > "$tmp/main.swift" <<'SWIFT'
+import Foundation
+var rng = SystemRandomNumberGenerator(), bad = 0, runs = 0, aheadPieces = 0
+func rnd(_ r: ClosedRange<Double>) -> Double { Double.random(in: r, using: &rng) }
+for round in 0..<60 {
+    var pcm: [Float] = [], n: Float = 1
+    let long = rnd(5...400)
+    while Double(pcm.count) / 16000 < long {
+        for _ in 0..<Int(rnd(1...30)) { pcm += [Float](repeating: n, count: Int(rnd(0.2...0.6) * 16000)); n += 1; pcm += [Float](repeating: 0, count: Int(rnd(0...0.15) * 16000)) }
+        pcm += [Float](repeating: 0, count: Int((round % 10 == 0 ? rnd(20...90) : rnd(0.35...4)) * 16000))
+    }
+    let e = Engine(); try! e.load(path: "", vadPath: ""); if round % 3 == 0 { e.pairs = [("слово5", "Claude")] }
+    log = []; let whole = try! e.transcribe(pcm); let wholeLog = log
+    // the app's rule: a look every 2 s
+    let f = Engine(); try! f.load(path: "", vadPath: ""); f.pairs = e.pairs
+    log = []; if round % 8 == 7 { failAt = 1 }
+    var readTo = 0, looked = 0, t = 0
+    while t < pcm.count { t += 32000; let now = min(t, pcm.count)
+        if now - readTo >= max(480000, looked - readTo + 80000) { looked = now; readTo = f.readAhead(7, from: readTo, Array(pcm[readTo..<now])) } }
+    failAt = -1; let before = log.count; aheadPieces += before
+    let got = try! f.transcribe(pcm, recording: 7)
+    runs += 1
+    if got != whole || (round % 8 != 7 && log != wholeLog) { bad += 1; print("DIFF round", round, long, whole.count, got.count) }
+    // another number: what was read for 7 must not leak
+    _ = f.readAhead(8, from: 0, pcm); if try! f.transcribe(pcm, recording: 9) != whole { bad += 1; print("LEAK") }
+    _ = f.readAhead(10, from: 0, pcm); f.forced = "uk"; f.forced = nil; if try! f.transcribe(pcm, recording: 10) != whole { bad += 1; print("FORCED") }
+}
+print("rounds \(runs), pieces read before the stop \(aheadPieces), wrong \(bad)")
+exit(bad > 0 ? 1 : 0)
+SWIFT
+swiftc -O -module-name T shared/engine.swift shared/dictionary.swift "$tmp"/*.swift -o "$tmp/t" 2>&1 | grep error: || true
+"$tmp/t"

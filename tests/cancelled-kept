@@ -1,0 +1,25 @@
+#!/bin/bash
+# Tests History.keepsCancelled (shared/history.swift): which cancelled dictations go to Recently Deleted. The rule and the
+# Keep scale are taken out of the file by their first lines, since the rest needs Core Data; runs on Linux too.
+#   tests/cancelled-kept
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+{ echo 'import Foundation'
+  sed -n '/^enum Keep: Equatable {/,/^}/p' shared/history.swift
+  echo 'enum History {'; grep 'static func keepsCancelled' shared/history.swift; echo '}'
+  cat <<'SWIFT'
+var fails = 0
+func check(_ name: String, _ got: Bool, _ want: Bool) { print(got == want ? "ok    \(name)" : "FAIL  \(name)"); if got != want { fails += 1 } }
+check("a minute, 30 days kept", History.keepsCancelled(samples: 960_000, keep: .days(30)), true)
+check("a minute, kept for ever", History.keepsCancelled(samples: 960_000, keep: .all), true)
+check("a minute, the last 5 kept", History.keepsCancelled(samples: 960_000, keep: .last(5)), true)
+check("a minute, history off", History.keepsCancelled(samples: 960_000, keep: .never), false)
+check("exactly a second", History.keepsCancelled(samples: 16_000, keep: Keep(nil)), true)
+check("a slip of the key", History.keepsCancelled(samples: 6_000, keep: Keep(nil)), false)
+check("no sound at all", History.keepsCancelled(samples: 0, keep: .all), false)
+exit(fails > 0 ? 1 : 0)
+SWIFT
+} > "$tmp/main.swift"
+swiftc "$tmp/main.swift" -o "$tmp/t"
+"$tmp/t"

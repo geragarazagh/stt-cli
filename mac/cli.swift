@@ -326,7 +326,7 @@ private func isRunning() -> Bool {
         do {
             let r = try e.transcribeTimed(try readMedia(url))
             if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
-            print(subtitles ? srt(r.cues) : r.text)
+            print(subtitles ? srt(r.cues) : paragraphs(r.text, r.cues))
             fflush(stdout)   // in order with the errors on standard error
         } catch Failure.noSound {
             failed = true; FileHandle.standardError.write("\(path): Can’t read sound from this file\n".data(using: .utf8)!)

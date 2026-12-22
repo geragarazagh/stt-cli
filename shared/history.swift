@@ -31,6 +31,9 @@ let historyFolder = appFolder.appendingPathComponent("History", isDirectory: tru
     @NSManaged var edited: Date?         // last edit of the text by hand; brief F's merge uses it
     @NSManaged var removed: Date?        // in Recently Deleted since then; nil = in the list («deleted» is NSManagedObject's own)
 
+    // Cancelled before it was transcribed: sound, and no text yet.
+    var notTranscribed: Bool { (text ?? "").isEmpty && audio != nil }
+
     // The audio, if this device has it.
     // Only a name of the form <uuid>.m4a counts: the row may come from elsewhere one day (brief F syncs rows), and a
     // name with a slash or «..» must never point outside the folder that erase() deletes from.
@@ -142,6 +145,25 @@ enum KeepMenu {
         let r = Recording(context: ctx)
         r.id = id; r.created = Date(); r.duration = Double(samples.count) / 16000
         r.text = text; r.model = model; r.language = language; r.audio = saved ? name : nil
+        save()
+        purge()
+        return r
+    }
+
+    // A cancelled dictation goes where everything deleted goes, Recently Deleted, with its sound and no text yet: Cancel was
+    // the one delete with no way back, and its key is one press. Recovered, it is transcribed (Shelf.recover); left alone,
+    // it is erased with the rest. Under a second there is nothing to miss; with history off nothing is kept, as ever.
+    static func keepsCancelled(samples: Int, keep: Keep) -> Bool { keep != .never && samples >= 16000 }
+
+    @discardableResult
+    func addCancelled(samples: [Float], model: String, language: String?) -> Recording? {
+        guard History.keepsCancelled(samples: samples.count, keep: keep), let ctx = open(create: true)?.viewContext else { return nil }
+        let id = UUID(), name = id.uuidString + ".m4a"
+        // Without its sound the row would be empty for ever.
+        guard writeAudio(samples, to: historyFolder.appendingPathComponent(name)) else { tidy(); return nil }
+        let r = Recording(context: ctx), now = Date()
+        r.id = id; r.created = now; r.removed = now; r.duration = Double(samples.count) / 16000
+        r.model = model; r.language = language; r.audio = name
         save()
         purge()
         return r

@@ -46,7 +46,7 @@ final class Recorder {
         var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
-        lock.lock(); samples = []; lock.unlock()
+        lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
         started = Date()
         try open()
         listenForCalls()
@@ -122,6 +122,36 @@ final class Recorder {
         engine = nil
     }
 
+    // Whether the microphone gives any sound (shared/silence.swift). In a call the person's own voice may be missing and the
+    // other side is what matters (call.swift), so a call always counts as heard.
+    private var silence = SilenceWatch()
+    func listening() -> Listening {
+        if other != nil { return .heard }
+        lock.lock(); defer { lock.unlock() }
+        return silence.look(samples, seconds: Date().timeIntervalSince(started))
+    }
+
+    // The name of the microphone a recording takes, as System Settings shows it.
+    static func microphoneName() -> String {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if let other = notBluetooth() { device = other }
+        else if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) != noErr { return L("the microphone") }
+        a.mSelector = kAudioObjectPropertyName
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &a, 0, nil, &size, &name) == noErr, let name else { return L("the microphone") }
+        return name.takeRetainedValue() as String
+    }
+
+    // The sound from sample `start` to now, once there are `atLeast` samples of it (engine.swift, readAhead). Never in a
+    // call: there the other side is laid over the microphone at the stop, so what is here now is not yet what is read.
+    func soFar(from start: Int, atLeast: Int) -> [Float]? {
+        guard other == nil else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return samples.count - start >= atLeast ? Array(samples[start...]) : nil
+    }
+
     // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
     func level() -> Float {
         lock.lock(); defer { lock.unlock() }
@@ -132,6 +162,8 @@ final class Recorder {
         let db = 10 * log10(max(sum / Float(n), 1e-10))
         return max(0, min(1, (db + 55) / 50))
     }
+
+    var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
 
     func stop() -> [Float] {
         watch?.invalidate()
@@ -836,7 +868,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         do {
             try recorder.start()
             recording = true
-            pressedAt = Date()
+            pressedAt = Date(); startedAt = Date()
+            silenceTimer?.invalidate()
+            silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkMicrophone() }
+            }
+            startReadingAhead()
         } catch {
             soundBack()
             report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
@@ -853,11 +890,74 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         media.resume()
     }
 
+    // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
+    var silenceTimer: Timer?, startedAt = Date()
+    private func checkMicrophone() {
+        guard recording else { silenceTimer?.invalidate(); return }
+        switch recorder.listening() {
+        case .waiting: break
+        case .heard: silenceTimer?.invalidate()
+        case .nothing:
+            silenceTimer?.invalidate()
+            let name = Recorder.microphoneName()   // before the stop, while it is the one in use
+            cancel()   // there is nothing in it
+            noSound(name)
+        }
+    }
+
+    // No window here to say it in: the alert sound is heard at once, the words are in `status`.
+    private func noSound(_ name: String) {
+        handOut("")
+        NSSound.beep()
+        report("No sound from “\(name)”", "nothing was recorded: check the input device and its input volume in Sound settings")
+    }
+
+    // Every 2 s of a recording: with more than a piece of new sound (30 s), the engine reads what is settled of it while
+    // the person goes on (engine.swift, readAhead). A short dictation never gets here. One look at a time, and at least
+    // 5 s of new sound between two.
+    var recordingNumber = 0, readTo = 0, lookedAt = 0, looking = false
+    var aheadTimer: Timer?
+
+    func startReadingAhead() {
+        recordingNumber += 1; readTo = 0; lookedAt = 0; looking = false
+        aheadTimer?.invalidate()
+        aheadTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readAhead() }
+        }
+    }
+
+    private func readAhead() {
+        guard recording, !looking, let more = recorder.soFar(from: readTo, atLeast: max(30 * 16000, lookedAt - readTo + 5 * 16000)) else { return }
+        looking = true
+        lookedAt = readTo + more.count
+        let engine = self.engine, n = recordingNumber, from = readTo
+        engine.queue.async {
+            let next = engine.readAhead(n, from: from, more)
+            DispatchQueue.main.async {
+                guard self.recordingNumber == n else { return }
+                self.readTo = next; self.looking = false
+            }
+        }
+    }
+
+    func stopReadingAhead(forget: Bool) {
+        aheadTimer?.invalidate(); aheadTimer = nil
+        guard forget else { return }
+        let engine = self.engine
+        engine.queue.async { engine.forgetAhead() }
+    }
+
     func cancel() {
         guard recording else { return }
         recording = false
-        _ = recorder.stop()
+        stopReadingAhead(forget: true)
+        let pcm = recorder.stop()
         soundBack()
+        // To Recently Deleted, as anything else thrown away (history.swift, addCancelled); never what was said while a
+        // password field is active, which is not kept either when it is not cancelled (deliver).
+        if !IsSecureEventInputEnabled() {
+            _ = History.shared.addCancelled(samples: pcm, model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
+        }
     }
 
     // The last word often ends as the key goes down, and the sound of it reaches the recorder a little later: 0.3 s more
@@ -870,19 +970,24 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         stopping = true
         DispatchQueue.main.asyncAfter(deadline: .now() + tailSeconds) { [self] in
             stopping = false
+            silenceTimer?.invalidate()
+            // Stopped before the 3 seconds were over (a short phrase with the key held), and not a sound came in it.
+            let dead = Date().timeIntervalSince(startedAt) >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
+            stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
             let pcm = recorder.stop()
             soundBack()
-            transcribe(pcm)
+            if dead { noSound(name); return }
+            transcribe(pcm, recording: recordingNumber)
         }
     }
 
     // The recording exists only here, in memory, and goes when this ends.
-    func transcribe(_ pcm: [Float]) {
+    func transcribe(_ pcm: [Float], recording: Int) {
         let engine = self.engine
         working += 1
         engine.queue.async {
             do {
-                let text = try engine.transcribe(pcm)
+                let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
                     self.working -= 1
@@ -935,7 +1040,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         defer { working -= 1 }
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
-                do { c.resume(returning: .success(try engine.transcribe(try readMedia(url)))) } catch { c.resume(returning: .failure(error)) }
+                do {
+                    let r = try engine.transcribeTimed(try readMedia(url))
+                    c.resume(returning: .success(paragraphs(r.text, r.cues)))
+                } catch { c.resume(returning: .failure(error)) }
             }
         }
     }

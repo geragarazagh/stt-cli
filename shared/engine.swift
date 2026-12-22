@@ -44,7 +44,7 @@ final class Engine: @unchecked Sendable {
 
     private var isWhisper = false
     private var language: String?
-    var forced: String?   // the language chosen in the window; nil lets the model detect it
+    var forced: String? { didSet { if forced != oldValue { ahead = nil } } }   // the language chosen in the window; nil lets the model detect it
     // The dictionary, copied in on the engine's queue: own words, then the built-in ones still kept, and the replacements.
     var ownWords: [String] = [], builtIn: [String] = [], pairs: [(heard: String, written: String)] = []
 
@@ -87,7 +87,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func load(path: String, vadPath: String? = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) throws {
-        session = nil; model = nil
+        session = nil; model = nil; ahead = nil
         if vad == nil, let vadPath {
             vadModel = try Model(path: vadPath)
             vad = try vadModel!.vadSession()
@@ -98,9 +98,9 @@ final class Engine: @unchecked Sendable {
     }
 
     // The native side asserts at exit when a Metal resource is still alive, so everything is let go first.
-    func release() { session = nil; model = nil; vad = nil; vadModel = nil }
+    func release() { ahead = nil; session = nil; model = nil; vad = nil; vadModel = nil }
 
-    func unload() { session = nil; model = nil }
+    func unload() { ahead = nil; session = nil; model = nil }
 
     // `shouldGoOn` is asked between pieces, for long files: it gets the share done and false stops the job.
     func transcribe(_ pcm: [Float], shouldGoOn: ((Double) -> Bool)? = nil) throws -> String {
@@ -111,18 +111,28 @@ final class Engine: @unchecked Sendable {
     // cues come from the model's own segments, moved back from the piece (silence cut out) to the file's time; a model
     // that gives no segment times gets one cue per piece.
     func transcribeTimed(_ pcm: [Float], shouldGoOn: ((Double) -> Bool)? = nil) throws -> (text: String, cues: [Cue]) {
-        guard let session else { throw Failure.noModel }
+        var p = Progress()
+        try read(try pieces(pcm), into: &p, shouldGoOn: shouldGoOn)
+        return finished(p)
+    }
+
+    // What has been recognised of one sound so far: the text and the cues grow piece by piece.
+    private struct Progress {
         var text = "", spoken: String? = nil   // the language of the last piece, for the fillers that are words elsewhere
         var timed: [(start: Double, end: Double, text: String)] = []
-        let all = try pieces(pcm)
+        var count = 0   // pieces read
+    }
+
+    private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
+        guard let session else { throw Failure.noModel }
         for (i, (piece, map)) in all.enumerated() {
             if let shouldGoOn, !shouldGoOn(Double(i) / Double(all.count)) { throw Failure.stopped }
             // People mostly stay in one language, so the last one is tried first and a second run happens only on a change.
-            let hint = prompt(forced ?? language, after: text)
-            var run = try session.run(piece, options: options(forced ?? language, after: text))
-            if isWhisper, forced == nil, i == 0, run.language != language {
+            let hint = prompt(forced ?? language, after: p.text)
+            var run = try session.run(piece, options: options(forced ?? language, after: p.text))
+            if isWhisper, forced == nil, p.count == 0, run.language != language {
                 language = run.language
-                if prompt(language, after: text) != hint { run = try session.run(piece, options: options(language, after: text)) }
+                if prompt(language, after: p.text) != hint { run = try session.run(piece, options: options(language, after: p.text)) }
             }
             // Whisper Turbo sometimes stops after a few words: «Vielen Dank.» or «Grazie.» for fifteen seconds of a speech,
             // or loops one phrase. Measured on 320 parliament speeches in eight languages (VoxPopuli): 20 pieces. The same
@@ -144,30 +154,84 @@ final class Engine: @unchecked Sendable {
                     if !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
             }
-            spoken = forced ?? run.language ?? language ?? spoken
+            p.spoken = forced ?? run.language ?? language ?? p.spoken
             var t = dropCredits(run.text.trimmingCharacters(in: .whitespacesAndNewlines))
             // Every piece comes back as if it opened a sentence. Inside a sentence it doesn't, and Latin names keep their capital.
-            if let last = text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic {
+            if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic {
                 t = first.lowercased() + t.dropFirst()
             }
-            if !t.isEmpty { text += (text.isEmpty ? "" : " ") + t }
+            if !t.isEmpty { p.text += (p.text.isEmpty ? "" : " ") + t }
             let segments = run.segments.filter { $0.t1Ms > $0.t0Ms && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
             if segments.isEmpty {
                 if !t.isEmpty, let first = map.first, let last = map.last {
-                    timed.append((Double(first.from) / 16000, Double(last.from + last.count) / 16000, t))
+                    p.timed.append((Double(first.from) / 16000, Double(last.from + last.count) / 16000, t))
                 }
             } else {
                 for g in segments {
                     // ms to samples, kept inside the piece; a line break inside a cue would end it in the .srt
                     let at = { (ms: Int64) in self.original(Int(min(max(ms, 0), Int64(piece.count / 16))) * 16, map) }
-                    timed.append((at(g.t0Ms), at(g.t1Ms), dropCredits(g.text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces))))
+                    p.timed.append((at(g.t0Ms), at(g.t1Ms), dropCredits(g.text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces))))
                 }
             }
+            p.count += 1
         }
+    }
+
+    private func finished(_ p: Progress) -> (text: String, cues: [Cue]) {
+        let (text, spoken, timed) = (p.text, p.spoken, p.timed)
         let cues = timed.map { Cue(start: $0.start, end: max($0.end, $0.start + 0.5), text: printable(replace(clean($0.text, language: spoken), pairs))) }
             .filter { !$0.text.isEmpty }
         // Written forms come from the dictionary, which its window stores unchecked: printable() last.
         return (printable(replace(clean(text, language: spoken), pairs)), cues)
+    }
+
+    // MARK: while a dictation is still being said
+    //
+    // A long dictation is cut at pauses into pieces of about 30 s, and a piece is settled as soon as the next one has
+    // begun: nothing said later changes it. So settled pieces are recognised while the person goes on speaking, and at the
+    // stop only what came after the last cut is left. The text is made by the same steps in the same order (`read`), each
+    // piece after the text of the ones before it, so the prompt, the reruns and the joins are those of a whole recording.
+    // The one difference: the voice detector starts afresh in the pause at each cut, instead of having heard it all.
+    // Kept only in memory and for one recording, named by a number of the app's; a change of model or language, or
+    // an error, forgets it and the whole recording is read at the stop, as before.
+    private struct Ahead { let recording: Int; var progress = Progress(); var done = 0 }   // done: samples settled
+    private var ahead: Ahead?
+
+    // `more` is the sound from sample `start` of the recording to now. The answer: from which sample to give it next time.
+    func readAhead(_ recording: Int, from start: Int, _ more: [Float]) -> Int {
+        if ahead?.recording != recording {
+            guard start == 0 else { return start }   // forgotten meanwhile: the whole is read at the stop
+            ahead = Ahead(recording: recording)
+        }
+        guard var a = ahead, a.done == start else { return start }
+        ahead = nil   // comes back only if nothing throws
+        do {
+            let all = shifted(try pieces(more), by: start)
+            if let last = all.last?.1.first, all.count > 1 {
+                try read(Array(all.dropLast()), into: &a.progress)
+                // The next look begins in the middle of the pause before the open piece.
+                let end = all[all.count - 2].1.last.map { $0.from + $0.count } ?? last.from
+                a.done = min(end, last.from) + abs(last.from - end) / 2
+            } else if all.isEmpty {
+                a.done = start + max(0, more.count - 16000)   // only silence: not listened to again but its last second
+            }
+            ahead = a
+            return a.done
+        } catch { return start }
+    }
+
+    // The end of that recording: only what is not settled yet is read. Without anything read ahead, all of it.
+    func transcribe(_ pcm: [Float], recording: Int) throws -> String {
+        guard var a = ahead, a.recording == recording, a.done <= pcm.count else { ahead = nil; return try transcribe(pcm) }
+        ahead = nil
+        try read(shifted(try pieces(Array(pcm[a.done...])), by: a.done), into: &a.progress)
+        return finished(a.progress).text
+    }
+
+    func forgetAhead() { ahead = nil }
+
+    private func shifted(_ all: [([Float], [Stretch])], by offset: Int) -> [([Float], [Stretch])] {
+        all.map { ($0.0, $0.1.map { (at: $0.at, from: $0.from + offset, count: $0.count) }) }
     }
 
     // A sample of a piece back to the sample of the original sound it came from (a pause between two stretches maps to

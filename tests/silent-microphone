@@ -1,0 +1,32 @@
+#!/bin/bash
+# Tests SilenceWatch (shared/silence.swift): which sound counts as a dead microphone. Needs no app; runs on Linux too.
+#   tests/silent-microphone
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/main.swift" <<'SWIFT'
+import Foundation
+var fails = 0
+// A noise of so many dBFS, as a recorder would hand it over every half second; the answer after `seconds`.
+func listen(_ name: String, _ level: (Double) -> Float?, _ seconds: Double, _ want: Listening) {
+    var w = SilenceWatch(), all: [Float] = [], got = Listening.waiting, t = 0.0
+    while t < seconds {
+        for i in 0..<8000 { if let db = level(t + Double(i) / 16000) { all.append((i % 2 == 0 ? 1 : -1) * powf(10, db / 20)) } }
+        t += 0.5
+        got = w.look(all, seconds: t)
+    }
+    if got == want { print("ok    \(name)") } else { print("FAIL  \(name): \(got)"); fails += 1 }
+}
+listen("a quiet room, -65 dBFS", { _ in -65 }, 0.5, .heard)
+listen("a very quiet microphone, -80 dBFS", { _ in -80 }, 0.5, .heard)
+listen("silenced by a call, -89 dBFS", { _ in -89 }, 3, .nothing)
+listen("exact zeros", { _ in -200 }, 3, .nothing)
+listen("no sound comes at all", { _ in nil }, 3, .nothing)
+listen("not judged before 3 s", { _ in -200 }, 2.5, .waiting)
+listen("a device that begins after 2 s", { $0 < 2 ? nil : -60 }, 3, .heard)
+listen("zeros for 2 s, then a voice", { $0 < 2 ? -200 : -30 }, 3, .heard)
+listen("a voice, then silence for good", { $0 < 1 ? -30 : -200 }, 20, .heard)
+print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
+SWIFT
+swiftc shared/silence.swift "$tmp/main.swift" -o "$tmp/t"
+"$tmp/t"

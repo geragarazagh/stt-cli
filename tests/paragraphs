@@ -1,0 +1,42 @@
+#!/bin/bash
+# Tests paragraphs() (shared/paragraphs.swift). Needs no app; runs on Linux too.
+#   tests/paragraphs
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/main.swift" <<'SWIFT'
+import Foundation
+struct Cue { let start: Double, end: Double, text: String }   // as in shared/engine.swift
+var fails = 0
+func check(_ name: String, _ got: String, _ want: String) { print(got == want ? "ok    \(name)" : "FAIL  \(name)\n\(got)"); if got != want { fails += 1 } }
+let a = "We came to the river in the evening and stopped.", b = "The boat was gone, so we slept there until morning.", c = "Nobody spoke about it again for a very long time."
+func cues(_ gaps: [Double], _ t: [String]) -> [Cue] { var at = 0.0; return t.enumerated().map { i, s in at += i > 0 ? gaps[i - 1] : 0; defer { at += 4 }; return Cue(start: at, end: at + 4, text: s) } }
+let all = [a, b, c].joined(separator: " ")
+check("a pause of 3 s", paragraphs(all, cues([3, 0.4], [a, b, c])), a + "\n\n" + b + " " + c)
+check("no pause", paragraphs(all, cues([0.4, 0.4], [a, b, c])), all)
+check("a pause inside a sentence", paragraphs("Мы пришли к реке и ждали лодку до самого утра.", cues([5], ["Мы пришли к реке", "и ждали лодку до самого утра."])), "Мы пришли к реке и ждали лодку до самого утра.")
+check("a cue with another case", paragraphs(all, cues([3, 0], [a, b.lowercased(), c])), a + "\n\n" + b + " " + c)
+check("a cue that is not in the text", paragraphs(all, cues([3, 3], [a, "something else entirely was here", c])), a + " " + b + "\n\n" + c)
+check("a short last word stays", paragraphs(a + " Да.", cues([9], [a, "Да."])), a + " Да.")
+check("nothing", paragraphs("", []), "")
+let s = "Это предложение ровно о том, как долго тянется речь без единой паузы. ", long = String(repeating: s, count: 40).trimmingCharacters(in: .whitespaces)
+let set = paragraphs(long, [Cue(start: 0, end: 30, text: long)]), parts = set.components(separatedBy: "\n\n")
+check("one long cue: the words are the same", set.replacingOccurrences(of: "\n\n", with: " "), long)
+check("one long cue: paragraphs", "\(parts.count >= 3 && parts.allSatisfy { $0.count < 850 && $0.hasSuffix(".") })", "true")
+let t = String(repeating: "x", count: 690) + " и т. д. Потом пришёл Mr. Smith и J. S. Bach с ними. Дальше все они пошли домой и долго ещё молчали там."
+check("abbreviations and initials", paragraphs(t, []), t.replacingOccurrences(of: "ними. Дальше", with: "ними.\n\nДальше"))
+// Any text: only spaces change, whatever the cues say.
+var ok = true
+for _ in 0..<300 {
+    let w = (0..<200).map { _ in ["да", "нет.", "Она", "went", "home.", "Что?", "5.", "«Так»", "A", "🙂."].randomElement()! }
+    let x = w.joined(separator: " "), k = stride(from: 0, to: 200, by: 7).map { w[$0..<min(200, $0 + 7)].joined(separator: " ") }
+    if paragraphs(x, cues((0..<40).map { _ in Double.random(in: 0...4) }, k)).replacingOccurrences(of: "\n\n", with: " ") != x { ok = false }
+}
+check("300 random texts keep every word", "\(ok)", "true")
+let hour = String(repeating: s, count: 900), began = Date()
+_ = paragraphs(hour, (0..<900).map { Cue(start: Double($0 * 4), end: Double($0 * 4 + 1), text: s) })
+check("an hour of speech in under a second", "\(Date().timeIntervalSince(began) < 1)", "true")
+exit(fails > 0 ? 1 : 0)
+SWIFT
+swiftc -O shared/paragraphs.swift "$tmp/main.swift" -o "$tmp/t"
+"$tmp/t"
