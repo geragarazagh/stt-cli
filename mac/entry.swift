@@ -539,7 +539,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
         applyLanguage()
         if let m = current { load(m) }
-        if AXIsProcessTrusted() { tryTap() }
+        // The tap is off and nothing is under way that starting again would cut off.
+        Access.shared.needed = { [weak self] in self.map { $0.keyTap == nil && $0.idle } ?? false }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(accessChanged), name: Access.changed,
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
+        tryTap()
         control.toggle = { [weak self] in
             guard let self else { return "STT is not ready." }
             if self.current == nil && !self.recording { return "No model: choose one of \(cliName) models." }
@@ -562,9 +566,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         asked = true
         AVCaptureDevice.requestAccess(for: .audio) { _ in
             DispatchQueue.main.async {
-                if !AXIsProcessTrusted() {
-                    AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-                }
+                Access.shared.ask()
                 self.tryTap()
             }
         }
@@ -582,21 +584,28 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
     }
 
-    // Accessibility can be granted at any moment after launch, and macOS tells nobody.
+    // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news.
+    @objc private func accessChanged() { Access.shared.changedNow() }
+
+    // Accessibility can be granted at any moment after launch, and on macOS 27 this process never learns of it: access.swift.
+    private var looking = false
     func tryTap() {
-        guard keys?.tapOwnsKeys == false else { return }
+        guard keys?.tapOwnsKeys == false, !looking else { return }
         // The check comes first: asking for a tap without the grant can raise a dialog of its own.
         if AXIsProcessTrusted(), let state = currentTapState,
            let tap = KeyTap(state: state, onAction: { [weak self] action in
                MainActor.assumeIsolated { self?.handleTapAction(action) }
            }) {
             keyTap = tap
+            UserDefaults.standard.removeObject(forKey: Access.restarted)
             keys.tapOwnsKeys = true
             keys.unregister()
             syncTapState()
             watchTrust()
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryTap() }
+            Access.shared.look()
+            looking = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.looking = false; self.tryTap() }
         }
     }
 
@@ -1352,6 +1361,7 @@ func keyCode(of letter: String, in layout: TISInputSource? = nil, withCommand: B
         setenv("GGML_METAL_NO_RESIDENCY", "1", 1)
         Transcribe.disableLogging()
         let args = CommandLine.arguments
+        if args.dropFirst() == ["--has-access"] { exit(AXIsProcessTrusted() ? 0 : 1) }   // access.swift; before the commands, which refuse it
         // The command line (cli.swift) exits when it is one; the app goes on otherwise.
         _ = MainActor.assumeIsolated { runCommandLine(args) }
 
