@@ -44,7 +44,7 @@ final class Engine: @unchecked Sendable {
 
     private var isWhisper = false
     private var language: String?
-    var forced: String? { didSet { if forced != oldValue { ahead = nil } } }   // the language chosen in the window; nil lets the model detect it
+    var forced: String? { didSet { if forced != oldValue { aheads = [:] } } }   // the language chosen in the window; nil lets the model detect it
     // The dictionary, copied in on the engine's queue: own words, then the built-in ones still kept, and the replacements.
     var ownWords: [String] = [], builtIn: [String] = [], pairs: [(heard: String, written: String)] = []
 
@@ -59,7 +59,7 @@ final class Engine: @unchecked Sendable {
     // Whisper: the words, an example of punctuation (without one it often writes long runs of speech with none at all),
     // and the end of the text so far, which keeps the grammar going across a cut.
     private func options(_ code: String?, after text: String) -> RunOptions {
-        guard isWhisper else { return RunOptions(language: forced) }
+        guard isWhisper else { return RunOptions(timestamps: .word, language: forced) }   // for a dictation's marks (marks.swift)
         return RunOptions(language: forced, family: .whisper(WhisperRunOptions(initialPrompt: prompt(code, after: text))))
     }
 
@@ -87,7 +87,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func load(path: String, vadPath: String? = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) throws {
-        session = nil; model = nil; ahead = nil
+        session = nil; model = nil; aheads = [:]
         if vad == nil, let vadPath {
             vadModel = try Model(path: vadPath)
             vad = try vadModel!.vadSession()
@@ -98,9 +98,9 @@ final class Engine: @unchecked Sendable {
     }
 
     // The native side asserts at exit when a Metal resource is still alive, so everything is let go first.
-    func release() { ahead = nil; session = nil; model = nil; vad = nil; vadModel = nil }
+    func release() { aheads = [:]; session = nil; model = nil; vad = nil; vadModel = nil }
 
-    func unload() { ahead = nil; session = nil; model = nil }
+    func unload() { aheads = [:]; session = nil; model = nil }
 
     // `shouldGoOn` is asked between pieces, for long files: it gets the share done and false stops the job.
     func transcribe(_ pcm: [Float], shouldGoOn: ((Double) -> Bool)? = nil) throws -> String {
@@ -121,6 +121,7 @@ final class Engine: @unchecked Sendable {
         var text = "", spoken: String? = nil   // the language of the last piece, for the fillers that are words elsewhere
         var timed: [(start: Double, end: Double, text: String)] = []
         var count = 0   // pieces read
+        var words: [TimedWord] = []   // with their times in the original sound, from a model that gives them (Parakeet)
     }
 
     private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
@@ -155,6 +156,9 @@ final class Engine: @unchecked Sendable {
                 }
             }
             p.spoken = forced ?? run.language ?? language ?? p.spoken
+            for w in run.words {
+                p.words.append(TimedWord(start: original(Int(max(w.t0Ms, 0)) * 16, map), end: original(Int(max(w.t1Ms, 0)) * 16, map), text: w.text))
+            }
             var t = dropCredits(run.text.trimmingCharacters(in: .whitespacesAndNewlines))
             // Every piece comes back as if it opened a sentence. Inside a sentence it doesn't, and Latin names keep their capital.
             if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic {
@@ -177,10 +181,18 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The words of the last sound read, with their times; read on the engine's queue right after it.
+    private(set) var words: [TimedWord] = []
+
     private func finished(_ p: Progress) -> (text: String, cues: [Cue]) {
         let (text, spoken, timed) = (p.text, p.spoken, p.timed)
         let cues = timed.map { Cue(start: $0.start, end: max($0.end, $0.start + 0.5), text: printable(replace(clean($0.text, language: spoken), pairs))) }
             .filter { !$0.text.isEmpty }
+        // A model without word times still gives its phrases': the silence between two of them is all marks.swift asks for.
+        words = !p.words.isEmpty ? p.words : cues.flatMap { c in
+            let w = c.text.split(whereSeparator: \.isWhitespace), middle = (c.start + c.end) / 2
+            return w.indices.map { TimedWord(start: $0 == 0 ? c.start : middle, end: $0 == w.count - 1 ? c.end : middle, text: String(w[$0])) }
+        }
         // Written forms come from the dictionary, which its window stores unchecked: printable() last.
         return (printable(replace(clean(text, language: spoken), pairs)), cues)
     }
@@ -192,19 +204,16 @@ final class Engine: @unchecked Sendable {
     // stop only what came after the last cut is left. The text is made by the same steps in the same order (`read`), each
     // piece after the text of the ones before it, so the prompt, the reruns and the joins are those of a whole recording.
     // The one difference: the voice detector starts afresh in the pause at each cut, instead of having heard it all.
-    // Kept only in memory and for one recording, named by a number of the app's; a change of model or language, or
+    // Kept only in memory, for each recording by a number of the app's (one may come from a phone while the Mac's own goes on); a change of model or language, or
     // an error, forgets it and the whole recording is read at the stop, as before.
-    private struct Ahead { let recording: Int; var progress = Progress(); var done = 0 }   // done: samples settled
-    private var ahead: Ahead?
+    private struct Ahead { var progress = Progress(); var done = 0 }   // done: samples settled
+    private var aheads: [Int: Ahead] = [:]
 
     // `more` is the sound from sample `start` of the recording to now. The answer: from which sample to give it next time.
     func readAhead(_ recording: Int, from start: Int, _ more: [Float]) -> Int {
-        if ahead?.recording != recording {
-            guard start == 0 else { return start }   // forgotten meanwhile: the whole is read at the stop
-            ahead = Ahead(recording: recording)
-        }
-        guard var a = ahead, a.done == start else { return start }
-        ahead = nil   // comes back only if nothing throws
+        // Forgotten meanwhile: the whole is read at the stop.
+        guard var a = aheads[recording] ?? (start == 0 ? Ahead() : nil), a.done == start else { return start }
+        aheads[recording] = nil   // comes back only if nothing throws
         do {
             let all = shifted(try pieces(more), by: start)
             if let last = all.last?.1.first, all.count > 1 {
@@ -215,20 +224,19 @@ final class Engine: @unchecked Sendable {
             } else if all.isEmpty {
                 a.done = start + max(0, more.count - 16000)   // only silence: not listened to again but its last second
             }
-            ahead = a
+            aheads[recording] = a
             return a.done
         } catch { return start }
     }
 
     // The end of that recording: only what is not settled yet is read. Without anything read ahead, all of it.
     func transcribe(_ pcm: [Float], recording: Int) throws -> String {
-        guard var a = ahead, a.recording == recording, a.done <= pcm.count else { ahead = nil; return try transcribe(pcm) }
-        ahead = nil
+        guard var a = aheads.removeValue(forKey: recording), a.done <= pcm.count else { return try transcribe(pcm) }
         try read(shifted(try pieces(Array(pcm[a.done...])), by: a.done), into: &a.progress)
         return finished(a.progress).text
     }
 
-    func forgetAhead() { ahead = nil }
+    func forgetAhead(_ recording: Int) { aheads[recording] = nil }
 
     private func shifted(_ all: [([Float], [Stretch])], by offset: Int) -> [([Float], [Stretch])] {
         all.map { ($0.0, $0.1.map { (at: $0.at, from: $0.from + offset, count: $0.count) }) }

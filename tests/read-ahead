@@ -11,7 +11,9 @@ cat > "$tmp/stubs.swift" <<'SWIFT'
 import Foundation
 // stand-ins for vendor/: a voice detector by loudness, a "model" that says what words are in the sound
 struct Seg { let t0Ms: Int64, t1Ms: Int64, text: String }
-struct Run { let text: String, language: String?, segments: [Seg] }
+struct Wd { let t0Ms: Int64, t1Ms: Int64, text: String }
+struct Run { let text: String, language: String?, segments: [Seg]; var words: [Wd] = [] }
+enum TimestampKind { case auto, word }
 struct VadOptions { init(minSilenceMs: Int32, speechPadMs: Int32, maxSpeechMs: Int32) {} }
 struct VSeg { let startSample: Int64, endSample: Int64 }
 final class VadSession { func run(_ p: [Float], options: VadOptions) throws -> (segments: [VSeg], x: Int) {
@@ -23,7 +25,7 @@ final class VadSession { func run(_ p: [Float], options: VadOptions) throws -> (
     return (out, 0) } }
 struct WhisperRunOptions { var initialPrompt: String? = nil, temperature: Float? = nil, temperatureInc: Float? = nil, seed: Int? = nil }
 enum RunExtension { case whisper(WhisperRunOptions) }
-struct RunOptions { var language: String?; var family: RunExtension? = nil }
+struct RunOptions { var timestamps = TimestampKind.auto; var language: String?; var family: RunExtension? = nil }
 nonisolated(unsafe) var log: [String] = [], failAt = -1
 final class Session { func run(_ p: [Float], options: RunOptions) throws -> Run {
     if log.count == failAt { failAt = -1; throw Failure.noSound }
@@ -67,5 +69,5 @@ for round in 0..<60 {
 print("rounds \(runs), pieces read before the stop \(aheadPieces), wrong \(bad)")
 exit(bad > 0 ? 1 : 0)
 SWIFT
-swiftc -O -module-name T shared/engine.swift shared/dictionary.swift "$tmp"/*.swift -o "$tmp/t" 2>&1 | grep error: || true
+swiftc -O -module-name T shared/engine.swift shared/dictionary.swift shared/marks.swift "$tmp"/*.swift -o "$tmp/t" 2>&1 | grep error: || true
 "$tmp/t"

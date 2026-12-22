@@ -412,6 +412,7 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
     private var source: DispatchSourceRead?
     private var requirement: SecRequirement?
     private var inode: ino_t = 0
+    var ambo: ((Int32, pid_t) -> Void)?   // Ambo's connection, which stays open (ambo.swift); the closure owns it
     var toggle: () -> String = { "ok" }   // the answer: "ok" or an error to print
     var edit: ([String]) -> String = { _ in "Unknown command." }   // a dictionary command: "ok …" or an error
 
@@ -445,12 +446,18 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
     private func accept() {
         let c = Darwin.accept(fd, nil, nil)
         guard c >= 0 else { return }
-        defer { close(c) }
+        var kept = false
+        defer { if !kept { close(c) } }
         // Prevent SIGPIPE from killing the running app if a peer disconnects before reading the reply.
         var noSigPipe: Int32 = 1
         setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         // The peer is checked before anything is read, so a stranger can't hold the main thread (and the key tap on it).
-        guard trusted(c) else { _ = "Refused: not \(cliName).\n".withCString { write(c, $0, strlen($0)) }; return }
+        if let ambo, let pid = peer(c), signed(c, amboCode) {
+            kept = true
+            ambo(c, pid)
+            return
+        }
+        guard signed(c, requirement) else { _ = "Refused: not \(cliName).\n".withCString { write(c, $0, strlen($0)) }; return }
         // One line, at most commandLimit, read within a second in all, so a slow sender holds nothing for long.
         let line = readSocket(c, limit: commandLimit, seconds: 1, toNewline: true)
         let reply: String
@@ -460,8 +467,18 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
         _ = (reply + "\n").withCString { write(c, $0, strlen($0)) }
     }
 
-    // The other end must be this app's own code: its audit token, checked against the app's designated requirement.
-    private func trusted(_ c: Int32) -> Bool {
+    // The other end must be this app's own code: its audit token, checked against the app's designated requirement (or Ambo's).
+    private lazy var amboCode: SecRequirement? = {
+        var r: SecRequirement?
+        return SecRequirementCreateWithString(amboRequirement as CFString, [], &r) == errSecSuccess ? r : nil
+    }()
+
+    private func peer(_ c: Int32) -> pid_t? {
+        var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 && pid > 0 ? pid : nil
+    }
+
+    private func signed(_ c: Int32, _ requirement: SecRequirement?) -> Bool {
         var token = audit_token_t(), size = socklen_t(MemoryLayout<audit_token_t>.size)
         guard getsockopt(c, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0, let requirement else { return false }
         let data = withUnsafeBytes(of: &token) { Data($0) }

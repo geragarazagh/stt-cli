@@ -431,6 +431,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 @MainActor final class App: NSObject, NSApplicationDelegate, RecordingHost {
     let pasteboard: NSPasteboard
     let engine = Engine()
+    let second = Engine()   // reads a dictation for Ambo a second time (ambo.swift)
+    var secondLoaded = false, secondIdle: DispatchWorkItem?
+    var ambo: AmboLink?     // connected
+    weak var link: AmboLink?   // the one this recording is for; nil: the text is pasted
+    var levelTimer: Timer?
+    var numbers = 0         // recordings are numbered for reading ahead
     let control = Control()
     let recorder = Recorder()
     let mute = Mute()
@@ -484,13 +490,15 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             return "ok"
         }
         control.edit = { [weak self] c in self?.command(c) ?? "STT is not ready." }
+        control.ambo = { [weak self] fd, pid in if let self { self.connected(fd, pid: pid) } else { close(fd) } }
         control.start()
     }
 
     // One question at a time: two system dialogs at once land on top of each other. These are macOS's own dialogs, the
     // only way a person grants them; STT itself shows nothing.
     func askPermissions() {
-        guard !asked else { return }
+        // A test copy run on a person's own Mac (tests/ambo) must raise no system dialog there.
+        guard !asked, !UserDefaults.standard.bool(forKey: "testAsksNothing") else { return }
         asked = true
         AVCaptureDevice.requestAccess(for: .audio) { _ in
             DispatchQueue.main.async {
@@ -557,7 +565,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         control.stop()
         download?.cancel()
         for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        ambo?.close()
         engine.queue.sync { engine.release() }
+        second.queue.sync { second.release() }
     }
 
     // MARK: settings (the Settings window's rows, as commands)
@@ -780,7 +790,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         engine.queue.async {
             do {
                 try engine.load(path: m.path.path)
-                DispatchQueue.main.async { self.loading = false; self.askPermissions() }
+                DispatchQueue.main.async { self.loading = false; self.askPermissions(); self.ambo?.ready() }
             } catch {
                 DispatchQueue.main.async { self.loading = false; report("STT: \(m.title)", "\(error)") }
             }
@@ -849,7 +859,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // both habits work with no setting. 0.5 s: long enough that an ordinary press never counts as a hold.
     let holdSeconds = 0.5
 
-    func pressed() {
+    func pressed() { pressed(for: takingAmbo) }
+
+    func pressed(for l: AmboLink?) {
         if recording { finish(); return }
         if stopping { return }
         guard current != nil else { report("No model", "choose one with \(cliName) model whisper"); return }
@@ -873,7 +885,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
             }
+            link = l
             startReadingAhead()
+            if let l { tellRecording(l) }
         } catch {
             soundBack()
             report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
@@ -891,6 +905,18 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
+    // Ambo shows the recording: that it runs, and how loud it is, ten times a second.
+    private func tellRecording(_ l: AmboLink) {
+        l.say(["is": "recording"])
+        levelTimer?.invalidate()
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self, self.recording, let l = self.link else { self?.levelTimer?.invalidate(); return }
+                l.say(["is": "level", "level": (Double(self.recorder.level()) * 100).rounded() / 100])
+            }
+        }
+    }
+
     var silenceTimer: Timer?, startedAt = Date()
     private func checkMicrophone() {
         guard recording else { silenceTimer?.invalidate(); return }
@@ -908,18 +934,19 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // No window here to say it in: the alert sound is heard at once, the words are in `status`.
     private func noSound(_ name: String) {
         handOut("")
-        NSSound.beep()
+        if let l = link { l.say(["is": "failed", "why": "no sound", "microphone": name]) } else { NSSound.beep() }
         report("No sound from “\(name)”", "nothing was recorded: check the input device and its input volume in Sound settings")
     }
 
     // Every 2 s of a recording: with more than a piece of new sound (30 s), the engine reads what is settled of it while
     // the person goes on (engine.swift, readAhead). A short dictation never gets here. One look at a time, and at least
     // 5 s of new sound between two.
-    var recordingNumber = 0, readTo = 0, lookedAt = 0, looking = false
+    var recordingNumber = 0, readTo = 0, lookedAt = 0, looking = false, secondTo = 0, secondLooking = false
     var aheadTimer: Timer?
 
     func startReadingAhead() {
-        recordingNumber += 1; readTo = 0; lookedAt = 0; looking = false
+        recordingNumber = nextNumber(); readTo = 0; lookedAt = 0; looking = false; secondTo = 0; secondLooking = false
+        if link != nil { readySecond() }
         aheadTimer?.invalidate()
         aheadTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.readAhead() }
@@ -927,24 +954,29 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     private func readAhead() {
-        guard recording, !looking, let more = recorder.soFar(from: readTo, atLeast: max(30 * 16000, lookedAt - readTo + 5 * 16000)) else { return }
-        looking = true
-        lookedAt = readTo + more.count
-        let engine = self.engine, n = recordingNumber, from = readTo
-        engine.queue.async {
-            let next = engine.readAhead(n, from: from, more)
-            DispatchQueue.main.async {
-                guard self.recordingNumber == n else { return }
-                self.readTo = next; self.looking = false
-            }
+        guard recording else { return }
+        let n = recordingNumber
+        if !looking, let more = recorder.soFar(from: readTo, atLeast: max(30 * 16000, lookedAt - readTo + 5 * 16000)) {
+            looking = true
+            lookedAt = readTo + more.count
+            look(engine, n, from: readTo, more) { self.readTo = $0; self.looking = false }
+        }
+        if link != nil, secondLoaded, !secondLooking, let more = recorder.soFar(from: secondTo, atLeast: 30 * 16000) {
+            secondLooking = true
+            look(second, n, from: secondTo, more) { self.secondTo = $0; self.secondLooking = false }
+        }
+    }
+
+    private func look(_ e: Engine, _ n: Int, from: Int, _ more: [Float], then: @escaping (Int) -> Void) {
+        e.queue.async {
+            let next = e.readAhead(n, from: from, more)
+            DispatchQueue.main.async { if self.recordingNumber == n { then(next) } }
         }
     }
 
     func stopReadingAhead(forget: Bool) {
         aheadTimer?.invalidate(); aheadTimer = nil
-        guard forget else { return }
-        let engine = self.engine
-        engine.queue.async { engine.forgetAhead() }
+        if forget { self.forget(recordingNumber) }
     }
 
     func cancel() {
@@ -953,6 +985,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         stopReadingAhead(forget: true)
         let pcm = recorder.stop()
         soundBack()
+        link?.say(["is": "cancelled"])
         // To Recently Deleted, as anything else thrown away (history.swift, addCancelled); never what was said while a
         // password field is active, which is not kept either when it is not cancelled (deliver).
         if !IsSecureEventInputEnabled() {
@@ -977,7 +1010,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let pcm = recorder.stop()
             soundBack()
             if dead { noSound(name); return }
-            transcribe(pcm, recording: recordingNumber)
+            if let l = link {
+                l.say(["is": "reading"])
+                transcribe(pcm, recording: recordingNumber, for: l, id: nil)
+            } else { transcribe(pcm, recording: recordingNumber) }
         }
     }
 

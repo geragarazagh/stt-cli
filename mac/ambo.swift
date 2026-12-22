@@ -1,0 +1,265 @@
+// Dictation for Ambo (github.com/geragarazagh/ambo), the author's window to language models: STT records and recognises,
+// Ambo shows it. One connection on STT's own control socket (cli.swift) that stays open, JSON lines both ways, taken only
+// from Ambo as its author signed it.
+//
+// Two ways in, one result:
+// - The Mac's microphone. With Ambo in front and a chat's field ready (`takes`), STT's key starts a dictation that goes to
+//   Ambo instead of being pasted; Ambo's microphone button is the same start and stop. So both are one thing, and Ambo
+//   shows a recording whichever began it. In any other app the key gives plain text, as always.
+// - Sound from the person's iPhone, which Ambo passes on as it comes (16 kHz mono, 16-bit), so a long dictation is mostly
+//   read by the time it ends.
+// The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
+//
+// Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
+//             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…"}  {"do":"drop","id":"…"}
+// STT > Ambo  {"is":"ready","model":true}  {"is":"recording"} {"is":"level","level":0.4}  {"is":"reading"}  {"is":"cancelled"}
+//             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}
+//             {"is":"more","id":"…","from":n}: sound from sample n is wanted (a connection made anew, a gap)
+// `id` is only on what came from a phone.
+
+import AppKit
+import AVFoundation
+import Security
+
+/// The model that reads a dictation for Ambo a second time (marks.swift): the one place that names it. Used only when the
+/// person has it; the first reading is always the model chosen in STT.
+let secondModelID = "parakeet-ultra"
+
+/// The only app this connection is for, by its maker's signature. A build of Ambo from source is signed otherwise and is refused.
+let amboRequirement = #"anchor apple generic and certificate leaf[subject.OU] = "4PWXU4KC48" and (identifier "com.geragaraza.ambo" or identifier "com.geragaraza.ambo.test")"#
+
+/// Sound coming from a phone, until it is read.
+private final class Coming {
+    var samples: [Float] = []
+    var readTo = 0, lookedAt = 0, looking = false
+    var secondTo = 0, secondLooking = false
+    let number: Int
+    init(number: Int) { self.number = number }
+}
+
+@MainActor final class AmboLink {
+    /// The most one message may be: two minutes of sound in base64; and of one dictation: three hours.
+    private static let mostLine = 6_000_000, mostSamples = 3 * 3600 * 16000
+
+    private let fd: Int32
+    let pid: pid_t
+    private var source: DispatchSourceRead?
+    private var out: DispatchQueue
+    private var buffer = Data()
+    private var coming: [String: Coming] = [:]
+    private(set) var takes = false
+    unowned let app: App
+    var closed: () -> Void = {}
+
+    init(fd: Int32, pid: pid_t, app: App) {
+        self.fd = fd; self.pid = pid; self.app = app
+        out = DispatchQueue(label: "ambo.out")
+        // Written from its own queue: a stopped Ambo must not hold STT's main thread. After 5 s of not reading it is gone.
+        var t = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, socklen_t(MemoryLayout<timeval>.size))
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.readable() } }
+        let q = out
+        s.setCancelHandler { q.async { Darwin.close(fd) } }   // after what is still being written
+        s.resume()
+        source = s
+        ready()
+    }
+
+    func ready() { say(["is": "ready", "model": app.current != nil]) }
+
+    func close() {
+        guard let s = source else { return }
+        source = nil
+        s.cancel()
+        for c in coming.values { app.forget(c.number) }
+        coming = [:]
+        closed()
+    }
+
+    func say(_ d: [String: Any]) {
+        guard source != nil, var line = try? JSONSerialization.data(withJSONObject: d) else { return }
+        line.append(10)
+        let fd = self.fd, bytes = line
+        out.async { [weak self] in
+            var at = 0
+            let end = Date().addingTimeInterval(5)
+            while at < bytes.count {
+                let n = bytes.withUnsafeBytes { write(fd, $0.baseAddress! + at, bytes.count - at) }
+                if n > 0 { at += n; continue }
+                if n < 0, errno == EAGAIN || errno == EINTR, Date() < end {
+                    var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    _ = poll(&p, 1, 500)
+                    continue
+                }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.close() } }
+                return
+            }
+        }
+    }
+
+    private func readable() {
+        var chunk = [UInt8](repeating: 0, count: 256 * 1024)
+        let n = read(fd, &chunk, chunk.count)
+        if n < 0, errno == EAGAIN || errno == EINTR { return }
+        guard n > 0 else { close(); return }
+        buffer.append(contentsOf: chunk[0..<n])
+        while let end = buffer.firstIndex(of: 10) {
+            let line = buffer[buffer.startIndex..<end]
+            if let d = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { take(d) }
+            guard source != nil else { return }
+            buffer = Data(buffer[(end + 1)...])
+        }
+        if buffer.count > Self.mostLine { close() }
+    }
+
+    private func take(_ d: [String: Any]) {
+        let id = d["id"] as? String ?? ""
+        switch d["do"] as? String {
+        case "takes": takes = d["on"] as? Bool ?? false
+        case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
+        case "stop": if app.recording, app.link === self { app.finish() }
+        case "cancel": if app.recording, app.link === self { app.cancel() }
+        case "sound":
+            guard !id.isEmpty, id.count <= 64, let from = d["from"] as? Int, let data = (d["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
+            guard app.current != nil else { say(["is": "failed", "id": id, "why": "no model"]); return }
+            let c = coming[id] ?? { let c = Coming(number: app.nextNumber()); coming[id] = c; app.readySecond(); return c }()
+            // Sound sent twice is passed over, a gap is asked for: what is read is always whole.
+            guard from <= c.samples.count, from >= 0 else { say(["is": "more", "id": id, "from": c.samples.count]); return }
+            let new = Self.samples(data), known = c.samples.count - from
+            guard new.count > known else { return }
+            guard c.samples.count + new.count - known <= Self.mostSamples else { return }
+            c.samples.append(contentsOf: new[known...])
+            app.readAhead(c.samples, c.number, from: c.readTo, looked: c.lookedAt, looking: c.looking, second: false) { c.looking = true; c.lookedAt = $0 } then: { c.readTo = $0; c.looking = false }
+            app.readAhead(c.samples, c.number, from: c.secondTo, looked: c.secondTo, looking: c.secondLooking, second: true) { _ in c.secondLooking = true } then: { c.secondTo = $0; c.secondLooking = false }
+        case "end":
+            guard !id.isEmpty else { return }
+            let count = d["count"] as? Int ?? 0
+            guard let c = coming[id], c.samples.count >= count else { say(["is": "more", "id": id, "from": coming[id]?.samples.count ?? 0]); return }
+            coming[id] = nil
+            say(["is": "reading", "id": id])
+            app.transcribe(c.samples, recording: c.number, for: self, id: id)
+        case "drop":
+            if let c = coming.removeValue(forKey: id) { app.forget(c.number) }
+        default: break   // from a newer Ambo
+        }
+    }
+
+    private static func samples(_ d: Data) -> [Float] {
+        d.withUnsafeBytes { raw in (0..<raw.count / 2).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32768 } }
+    }
+}
+
+extension App {
+    /// The Ambo in front whose chat is ready to take a dictation: the key is its microphone button then.
+    var takingAmbo: AmboLink? {
+        guard let a = ambo, a.takes, NSWorkspace.shared.frontmostApplication?.processIdentifier == a.pid else { return nil }
+        return a
+    }
+
+    func connected(_ fd: Int32, pid: pid_t) {
+        // One Ambo at a time, the last one: a second copy is a test's or the one that replaced it.
+        ambo?.close()
+        let l = AmboLink(fd: fd, pid: pid, app: self)
+        l.closed = { [weak self, weak l] in
+            guard let self, self.ambo === l else { return }
+            self.ambo = nil
+            // Nobody is left to take it: kept in the history (Recently Deleted), not pasted into whatever is in front.
+            if self.recording, self.link === l { self.cancel() }
+        }
+        ambo = l
+    }
+
+    /// Ambo's own button. nil: recording.
+    func startForAmbo(_ l: AmboLink) -> String? {
+        if recording || stopping { return "busy" }
+        guard current != nil else { return "no model" }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            pressed()   // asks for it, or says it in `status`
+            return "no microphone"
+        }
+        pressed(for: l)
+        return recording ? nil : "not recording"
+    }
+
+    func nextNumber() -> Int { numbers += 1; return numbers }
+
+    // MARK: the second reading
+
+    private var secondHere: ASRModel? { models.first { $0.id == secondModelID && $0.isHere && $0.id != current?.id } }
+
+    /// Loaded when a dictation for Ambo begins (0.7 s, long before it is needed), let go ten minutes after the last one: it
+    /// takes 0.7 GB, and a person may not dictate to Ambo for days.
+    func readySecond() {
+        secondIdle?.cancel()
+        guard let m = secondHere, !secondLoaded else { return }
+        secondLoaded = true
+        let second = self.second
+        second.queue.async {
+            do { try second.load(path: m.path.path) } catch { DispatchQueue.main.async { self.secondLoaded = false } }
+        }
+        passWords()
+    }
+
+    func secondDone() {
+        secondIdle?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.secondLoaded else { return }
+            self.secondLoaded = false
+            let second = self.second
+            second.queue.async { second.unload() }
+        }
+        secondIdle = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600, execute: w)
+    }
+
+    func forget(_ number: Int) {
+        for e in [engine, second] { e.queue.async { e.forgetAhead(number) } }
+        secondDone()
+    }
+
+    /// What is settled of a dictation still coming in is read now (engine.swift, readAhead): asked on every new sound, it
+    /// looks when there is more than a piece of it, at most every 5 s of sound.
+    func readAhead(_ all: [Float], _ number: Int, from: Int, looked: Int, looking: Bool, second isSecond: Bool,
+                   begun: (Int) -> Void, then: @escaping (Int) -> Void) {
+        guard !looking, !isSecond || secondLoaded, all.count - from >= max(30 * 16000, looked - from + 5 * 16000) else { return }
+        begun(all.count)
+        let e = isSecond ? second : engine, more = Array(all[from...])
+        e.queue.async {
+            let next = e.readAhead(number, from: from, more)
+            DispatchQueue.main.async { then(next) }
+        }
+    }
+
+    /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
+    /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?) {
+        working += 1
+        let first = engine, second = self.second, two = secondLoaded, model = current?.id ?? ""
+        let group = DispatchGroup()
+        nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
+        first.queue.async(group: group) {
+            do { text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
+        }
+        if two {
+            second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { words = second.words } }
+        }
+        group.notify(queue: .main) { [self] in
+            working -= 1
+            secondDone()
+            var d: [String: Any] = id.map { ["id": $0] } ?? [:]
+            if let failure {
+                report(L("Transcription failed"), "\(failure)")
+                _ = History.shared.addCancelled(samples: pcm, model: model, language: nil)   // the words are not lost with the reading
+                d["is"] = "failed"; d["why"] = "\(failure)"
+            } else {
+                d["is"] = "text"; d["text"] = text
+                d["marked"] = marked(text, second: words, doubts: two) { replace($0, pairs) }
+                if !text.isEmpty { History.shared.add(text: text, samples: pcm, model: model, language: UserDefaults.standard.string(forKey: "language")) }
+            }
+            handOut(text)
+            l.say(d)
+        }
+    }
+}

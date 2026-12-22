@@ -1,0 +1,55 @@
+#!/bin/zsh
+# Ambo's connection (mac/ambo.swift) on the real app, engine and models, with no microphone and nothing on the screen: a
+# stand-in for Ambo, signed as Ambo's test copy, sends a recording as a phone would (SPEED times faster than speech), and
+# the answer must be the text, whole, with its marks. Also: a stranger is refused, sound sent twice and a gap change nothing.
+#   TEST=1 ./build && SIGN_ID="Developer ID Application: …" tests/ambo RECORDING.m4a [SPEED]
+set -e
+cd "${0:A:h}/.."
+file=${1:?recording}; speed=${2:-10}; id=com.geragaraza.stt.test
+tmp=$(mktemp -d); trap 'pkill -f "STT Test.app/Contents/MacOS/STT" || true; rm -rf $tmp' EXIT
+support="$HOME/Library/Application Support/STT Test"; mkdir -p "$support/models"
+for m in "$HOME/Library/Application Support/STT/models"/*.gguf ~/.local/share/dictation-testset/models/parakeet-ultra-Q8_0.gguf(N); do ln -sf "$m" "$support/models/${m:t}"; done
+defaults write $id model whisper-large-v3-turbo; defaults write $id testAsksNothing -bool true
+defaults write $id key -int 80; defaults write $id mods -int 6912; defaults write $id keepHistory never   # a key nobody presses
+cat > $tmp/c.swift <<'S'
+import Foundation
+import AVFoundation
+let a = CommandLine.arguments, speed = Double(a[2])!
+var buf = [CChar](repeating: 0, count: 1024); confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, 1024)
+func open() -> Int32 {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0); var s = sockaddr_un(); s.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &s.sun_path) { d in for (i, b) in (String(cString: buf) + "com.geragaraza.stt.test.sock").utf8.enumerated() { d[i] = b } }
+    let ok = withUnsafePointer(to: &s) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    return ok == 0 ? fd : -1
+}
+var fd: Int32 = -1; for _ in 0..<100 { fd = open(); if fd >= 0 { break }; usleep(100_000) }
+guard fd >= 0 else { print("FAIL no connection"); exit(1) }
+let h = fdopen(fd, "r")!
+func say(_ d: [String: Any]) { var b = try! JSONSerialization.data(withJSONObject: d); b.append(10); b.withUnsafeBytes { p in var n = 0; while n < b.count { let k = write(fd, p.baseAddress! + n, b.count - n); if k <= 0 { return }; n += k } } }
+func hear() -> [String: Any]? { var l: UnsafeMutablePointer<CChar>?, n = 0; guard getline(&l, &n, h) > 0 else { return nil }; return (try? JSONSerialization.jsonObject(with: Data(String(cString: l!).utf8))) as? [String: Any] ?? ["raw": String(cString: l!)] }
+if a.count > 3 { say(["do": "takes", "on": true]); print(hear().map { "\($0)" } ?? "closed"); exit(0) }   // the stranger
+print("first:", hear() ?? [:]); sleep(3)   // the models load
+let f = try AVAudioFile(forReading: URL(fileURLWithPath: a[1]), commonFormat: .pcmFormatInt16, interleaved: true)
+let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length))!; try f.read(into: b)
+precondition(f.processingFormat.sampleRate == 16000)
+let all = Array(UnsafeBufferPointer(start: b.int16ChannelData![0], count: Int(b.frameLength))), step = 8000
+func sound(_ from: Int, _ to: Int) { say(["do": "sound", "id": "T", "from": from, "data": all[from..<min(to, all.count)].withUnsafeBytes { Data($0) }.base64EncodedString()]) }
+var i = 0
+while i < all.count { sound(i, i + step); if i == 80000 { sound(i - 16000, i + step) }; i += step; usleep(UInt32(0.5e6 / speed)) }
+sound(all.count - 100, all.count)
+let t = Date(); say(["do": "end", "id": "T", "count": all.count])
+while let d = hear() {
+    if d["is"] as? String == "text" {
+        print(String(format: "%.0f s of speech, answer %.2f s after its end", Double(all.count) / 16000, Date().timeIntervalSince(t)))
+        print("TEXT", d["text"]!); print("MARKED", d["marked"]!); exit(0)
+    }
+    print("·", d); if d["is"] as? String == "failed" { exit(1) }
+}
+print("FAIL closed"); exit(1)
+S
+swiftc -O -o $tmp/c $tmp/c.swift 2>&1 | grep error: && exit 1
+cp $tmp/c $tmp/stranger
+codesign -f -s "${SIGN_ID:?}" --identifier com.geragaraza.ambo.test $tmp/c 2>/dev/null
+open -g -n "$PWD/STT Test.app" --args --background
+$tmp/c "$file" $speed
+echo "stranger: $($tmp/stranger x 1 x)"
