@@ -198,17 +198,21 @@ func replace(_ text: String, _ pairs: [(heard: String, written: String)]) -> Str
     var put: [String] = []
     let ends = "(?:ами|ями|ові|еві|ом|ем|ой|ей|ах|ях|ам|ям|ов|ів|а|у|е|ы|и|і|ю|я|о)?"
     // «фигма» declines by losing its last letter: «в фигме», «фигмой».
-    let after = "(?:ами|ями|ою|ею|ой|ей|ах|ях|ам|ям|а|у|е|ы|и|і|ю|я)"
     for (h, written) in pairs.sorted(by: { $0.heard.count > $1.heard.count }) {
         let heard = h.precomposedStringWithCanonicalMapping
         var parts = heard.split(whereSeparator: { $0 == " " || $0 == "-" }).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !parts.isEmpty, !written.isEmpty else { continue }
         let cyrillic = heard.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
         var tail = cyrillic ? ends : ""
-        if cyrillic, let l = parts.last, l.count >= 4, let c = l.lowercased().last, "ая".contains(c) { parts[parts.count - 1] = String(l.dropLast()); tail = after }
+        if cyrillic, let l = parts.last, l.count >= 4, let c = l.lowercased().last, "ая".contains(c) { parts[parts.count - 1] = String(l.dropLast()); tail = declined(l.lowercased()) }
         // Chinese, Japanese and Thai put no space between words: there a heard form begins and ends wherever it stands.
-        let open = heard.unicodeScalars.first.map(unspaced) == true, shut = heard.unicodeScalars.last.map(unspaced) == true
-        let pattern = (open ? "" : "(?<![\\p{L}\\p{N}])") + parts.joined(separator: "[\\s-]+") + tail + (shut ? "" : "(?![\\p{L}\\p{N}])")
+        // A name in katakana ends where the katakana does: «ライン» is no part of «オンライン».
+        func edge(_ u: Unicode.Scalar?, _ look: String) -> String {
+            guard let u else { return "" }
+            if (0x30A0...0x30FF).contains(u.value) { return "(?\(look)[\\p{Katakana}ー])" }
+            return unspaced(u) ? "" : "(?\(look)[\\p{L}\\p{N}])"
+        }
+        let pattern = edge(heard.unicodeScalars.first, "<!") + parts.joined(separator: "[\\s-]+") + tail + edge(heard.unicodeScalars.last, "!")
         let known = compiled.object(forKey: pattern as NSString)   // 700 pairs took 0.1 s to compile, once for every subtitle
         guard let rx = known ?? (try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)) else { continue }
         if known == nil { compiled.setObject(rx, forKey: pattern as NSString) }
@@ -226,6 +230,15 @@ func replace(_ text: String, _ pairs: [(heard: String, written: String)]) -> Str
     var out = ""
     for u in s.unicodeScalars { if (0xF0000..<0xF0000 + UInt32(put.count)).contains(u.value) { out += put[Int(u.value) - 0xF0000] } else { out.unicodeScalars.append(u) } }
     return out
+}
+
+// The endings a word in -а or -я takes, by the letter before it, so that «Настя» finds «Насти» and not «настой», «почта»
+// finds «почте» and not «почти».
+private func declined(_ word: String) -> String {
+    if word.last == "я" { return "(?:ями|ею|ей|ях|ям|я|и|і|ї|е|ю)" }
+    let before = word.dropLast().last ?? " ", ukrainian = word.contains { "іїєґ".contains($0) }
+    let many = "гкхжчшщ".contains(before) ? "и" : ukrainian ? "и|ы" : "ы"
+    return "(?:ами|ою|ой" + ("жчшщц".contains(before) ? "|ею|ей" : "") + "|ах|ам|а|\(many)|і|е|у)"
 }
 
 private func unspaced(_ u: Unicode.Scalar) -> Bool {

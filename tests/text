@@ -1,0 +1,51 @@
+#!/bin/bash
+# Tests what is done to a model's words: replace() of shared/dictionary.swift (whole words, case endings, one pass, scripts
+# with no spaces) and, in shared/engine.swift, a piece the model could not end. The model is a stand-in, as in tests/read-ahead.
+#   tests/text
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+sed -n '/^import Foundation/,/^SWIFT/p' tests/read-ahead | sed -n '1,/^SWIFT/p' | sed '$d' > "$tmp/stubs.swift"
+# the stand-in model answers from a list
+python3 - "$tmp/stubs.swift" <<'PY'
+import re,sys
+s=open(sys.argv[1]).read(); i=s.index('final class Session { func run('); j=s.index('final class Model')
+s=s[:i]+'''nonisolated(unsafe) var answers: [(String, Bool)] = [], asked = 0
+final class Session { func run(_ p: [Float], options: RunOptions) throws -> Run {
+    let (t, cut) = answers[min(asked, answers.count - 1)]; asked += 1
+    let r = Run(text: t, language: "ru", segments: [])
+    if cut { throw TranscribeError.outputTruncated(message: "", partial: r) }
+    return r } }
+'''+s[j:]
+open(sys.argv[1],'w').write(s)
+PY
+cat > "$tmp/main.swift" <<'SWIFT'
+import Foundation
+var fails = 0
+func check(_ got: String, _ want: String) { print(got == want ? "ok    \(want)" : "FAIL  \(got)  wanted \(want)"); if got != want { fails += 1 } }
+func r(_ t: String, _ p: (String, String)...) -> String { replace(t, p.map { (heard: $0.0, written: $0.1) }) }
+check(r("открой в фигме и фигмой", ("фигма", "Figma")), "открой в Figma и Figma")
+check(r("почти на почте", ("почта", "Mail")), "почти на Mail")
+check(r("твёрдый настой у Насти", ("Настя", "Nastya")), "твёрдый настой у Nastya")
+check(r("клод и клода", ("клод", "Claude"), ("claude", "Claude AI")), "Claude и Claude")
+check(r("клод код", ("клод", "Claude"), ("клод код", "Claude Code")), "Claude Code")
+check(r("и\u{306} и йод", ("йод", "Iod")), "й и Iod")
+check(r("我用克劳德写代码", ("克劳德", "Claude")), "我用Claude写代码")
+check(r("オンライン", ("ライン", "LINE")), "オンライン")
+check(r("ラインで", ("ライン", "LINE")), "LINEで")
+check(clean("Bon, euh ?", language: "fr"), "Bon ?")
+let piece = [Float](repeating: 1, count: 160_000)
+func read(_ a: [(String, Bool)]) -> String {
+    answers = a; asked = 0
+    let e = Engine(); try! e.load(path: "", vadPath: ""); e.forced = "ru"; return try! e.transcribe(piece)
+}
+let long = "Первая половина сказанного и ещё немного слов", full = long + " и всё остальное до конца."
+check(read([(long, true), (full, false)]), full)
+check(read([(long, true)]), long + " […]")
+check(read([("ээээээээээээээээ", false), ("", false), (full, false)]), full)
+check(read([("ээээээээээээээээ", false), ("", false)]), "")
+print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
+SWIFT
+marks=; [ -f shared/marks.swift ] && marks=shared/marks.swift
+swiftc -module-name T shared/engine.swift shared/dictionary.swift $marks "$tmp"/*.swift -o "$tmp/t" 2>&1 | grep error: || true
+"$tmp/t"
