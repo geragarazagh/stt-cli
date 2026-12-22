@@ -11,7 +11,8 @@ Apple silicon.
 ```sh
 brew install geragarazagh/tap/stt-cli
 stt-cli start
-stt-cli model whisper
+stt-cli models
+stt-cli model NAME
 stt-cli login on
 ```
 
