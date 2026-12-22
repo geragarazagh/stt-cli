@@ -11,7 +11,7 @@ tmp=$(mktemp -d); trap 'pkill -f "STT Test.app/Contents/MacOS/STT" || true; rm -
 support="$HOME/Library/Application Support/STT Test"; mkdir -p "$support/models"
 for m in "$HOME/Library/Application Support/STT/models"/*.gguf ~/.local/share/dictation-testset/models/{parakeet-ultra-Q8_0,thewhisper-large-v3-turbo-1119-Q8_0}.gguf(N); do ln -sf "$m" "$support/models/${m:t}"; done
 defaults write $id model thewhisper-large-v3-turbo; defaults write $id testAsksNothing -bool true
-defaults write $id key -int 80; defaults write $id mods -int 6912; defaults write $id keepHistory never   # a key nobody presses
+defaults write $id key -int 80; defaults write $id mods -int 6912; defaults write $id historyKeep never   # a key nobody presses
 cat > $tmp/c.swift <<'S'
 import Foundation
 import AVFoundation

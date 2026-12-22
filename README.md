@@ -16,7 +16,11 @@ stt-cli model NAME
 stt-cli login on
 ```
 
-Or download [`STT.dmg`](https://github.com/geragarazagh/stt-cli/releases/latest/download/STT.dmg).
+Or download [`STT.dmg`](https://github.com/geragarazagh/stt-cli/releases/latest/download/STT.dmg), put STT.app where you keep it, and link the command:
+
+```sh
+ln -s /path/to/STT.app/Contents/MacOS/STT /usr/local/bin/stt-cli
+```
 
 ## Commands
 
@@ -46,12 +50,14 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli subtitles [on|off]                          the windowed STT's Save Subtitles, synced; here use --srt
        stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
        stt-cli restore-words | restore-pairs               brings back removed built-in words / replacements
-       stt-cli history [N] [--search QUERY] [--json]       as --history
+       stt-cli history [N] [--search QUERY] [--json]       as --history, each line with its ID
        stt-cli history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
        stt-cli history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
-       stt-cli history erase --all                         empties Recently Deleted
+       stt-cli history erase --all [--yes]                 empties Recently Deleted
        stt-cli history text ID TEXT                        replaces a recording's text
        stt-cli history again ID [MODEL]                    transcribes a recording again (with another downloaded model)
 ```
+
+Dictations are kept with their sound for 30 days (`stt-cli keep`), then erased. The dictionary follows you between your Macs through iCloud.
 
 The same app with its window: [STT](https://github.com/geragarazagh/stt).

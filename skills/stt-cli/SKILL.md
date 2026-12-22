@@ -27,7 +27,7 @@ stt-cli login on            # Open at Login; shows as «STT» in System Settings
 stt-cli status              # everything below, plus permissions and the last problem
 ```
 
-Grants: System Settings > Privacy & Security > Microphone (recording) and Accessibility (the default key ⌥⌘Space and pasting). Without Accessibility the text stays on the clipboard. What the windowed app showed in an alert (no microphone, a password field in front, a failed recognition) is `lastProblem` in `stt-cli status`.
+Grants: System Settings > Privacy & Security > Microphone (recording) and Accessibility (the default key ⌥⌘Space and pasting). Without Accessibility the text stays on the clipboard. What the windowed app showed in an alert (no microphone, a password field in front, a failed recognition, a dictation cut off by a crash) is `lastProblem` in `stt-cli status`.
 
 ## Settings
 
@@ -38,7 +38,7 @@ Grants: System Settings > Privacy & Security > Microphone (recording) and Access
 - `stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]`: how long history is kept; a choice that deletes recordings says how many and needs `--yes`.
 - `stt-cli start`, `stt-cli stop`, `stt-cli login on|off`, `stt-cli update` (also checks daily by itself), `stt-cli --version`.
 
-Settings change only through the running app (start it first); never `defaults write`. Language, dictionary, subtitles and keep sync between the person's Macs through iCloud.
+Settings change only through the running app (start it first); never `defaults write`. Language, dictionary and subtitles sync between the person's Macs through iCloud; `keep` is each Mac's own.
 
 ## Transcribe and dictate
 
@@ -68,7 +68,7 @@ stt-cli history 20 [--search QUERY] [--json]   # same as --history; ids in --jso
 stt-cli history deleted [--json]               # Recently Deleted, erased after 30 days
 stt-cli history delete ID...                   # to Recently Deleted (an id or its first 8+ characters)
 stt-cli history recover ID...
-stt-cli history erase ID... | history erase --all   # forever, from Recently Deleted only
+stt-cli history erase ID... | history erase --all --yes   # forever, from Recently Deleted only
 stt-cli history text ID "new text"
 stt-cli history again ID [MODEL]    # transcribe the kept audio again
 ```

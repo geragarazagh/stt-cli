@@ -40,7 +40,7 @@ extension URLSessionConfiguration {
         // skipped there would silence every update here up to that number.
         for k in ["SUSkippedVersion", "SUSkippedMajorVersion", "SUSkippedMajorSubreleaseVersion"] { UserDefaults.standard.removeObject(forKey: k) }
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
-        do { try updater.start() } catch { FileHandle.standardError.write(Data("STT: updates off: \(error)\n".utf8)) }
+        do { try updater.start() } catch { updater = nil; FileHandle.standardError.write(Data("STT: updates off: \(error)\n".utf8)) }
         DistributedNotificationCenter.default().addObserver(forName: sttUpdateRequest, object: nil, queue: .main) { [weak self] n in
             guard let id = n.userInfo?["id"] as? String, !id.isEmpty else { return }   // an anonymous request is not answered
             MainActor.assumeIsolated { self?.checkAsked(id) }
@@ -65,10 +65,11 @@ extension URLSessionConfiguration {
     private func checkAsked(_ id: String) {
         guard id != lastRequest else { return }
         lastRequest = id
+        // Refused with its own id: the command whose check is running goes on hearing its replies.
+        guard updater != nil else { return post("Updates are off (Sparkle did not start).", "error", id) }
+        guard updater.canCheckForUpdates else { return post("An update is already being checked or installed; try again in a minute.", "error", id) }
         asked = true
         askedID = id
-        guard updater != nil else { return reply("Updates are off (Sparkle did not start).", "error") }
-        guard updater.canCheckForUpdates else { return reply("An update is already being checked or installed; try again in a minute.", "error") }
         updater.checkForUpdates()
     }
 
@@ -76,6 +77,10 @@ extension URLSessionConfiguration {
     private func reply(_ message: String, _ state: String, version: String? = nil) {
         guard asked, let id = askedID else { return }
         if state != "progress" && state != "installing" { asked = false }
+        post(message, state, id, version: version)
+    }
+
+    private func post(_ message: String, _ state: String, _ id: String, version: String? = nil) {
         var info: [String: String] = ["message": message, "state": state, "id": id]
         if let version { info["version"] = version }
         DistributedNotificationCenter.default().postNotificationName(sttUpdateReply, object: nil, userInfo: info, deliverImmediately: true)

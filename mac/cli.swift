@@ -132,10 +132,10 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) subtitles [on|off]                          the windowed STT's Save Subtitles, synced; here use --srt
            \(cliName) keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
            \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
-           \(cliName) history [N] [--search QUERY] [--json]       as --history
+           \(cliName) history [N] [--search QUERY] [--json]       as --history, each line with its ID
            \(cliName) history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
            \(cliName) history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
-           \(cliName) history erase --all                         empties Recently Deleted
+           \(cliName) history erase --all [--yes]                 empties Recently Deleted
            \(cliName) history text ID TEXT                        replaces a recording's text
            \(cliName) history again ID [MODEL]                    transcribes a recording again (with another downloaded model)
     """
@@ -206,7 +206,7 @@ private func printJSON(_ obj: Any) -> Never {
     exit(0)
 }
 
-@MainActor private func listHistory(_ args: [String], usage: String) -> Never {
+@MainActor private func listHistory(_ args: [String], usage: String, ids: Bool = false) -> Never {
     var limit = 20, query: String? = nil, json = false
     var i = 0
     while i < args.count {
@@ -245,7 +245,8 @@ private func printJSON(_ obj: Any) -> Never {
         let ts = r.created.map { fmt.string(from: $0) } ?? ""
         let dur = String(format: "%.1fs", r.duration)
         let text = printable(r.text ?? "").replacingOccurrences(of: "\n", with: " ")
-        print("\(ts)\t\(dur)\t\(text)")
+        // `history` begins with what its delete, text and again take; --history keeps the windowed edition's lines.
+        print((ids ? "\(r.id?.uuidString.prefix(8) ?? "")\t" : "") + "\(ts)\t\(dur)\t\(text)")
     }
     exit(0)
 }
@@ -314,6 +315,10 @@ private func isRunning() -> Bool {
     let subtitles = rest.first == "--srt"
     let paths = subtitles ? Array(rest.dropFirst()) : rest
     guard !paths.isEmpty else { fail("No file given.") }
+    // Before the model is loaded: a mistyped command («stauts») is read as a file too.
+    guard paths.contains(where: { FileManager.default.fileExists(atPath: $0) }) else {
+        fail(paths.map { "\(printable($0)): No such file" }.joined(separator: "\n") + "\nCommands: \(cliName) --help")
+    }
     guard let m = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) ?? models.first(where: { $0.isHere })
     else { fail("No model: choose one of \(cliName) models") }
     let e = cliEngine(m)
@@ -321,17 +326,25 @@ private func isRunning() -> Bool {
     for (i, path) in paths.enumerated() {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            failed = true; FileHandle.standardError.write("\(path): No such file or no permission to read it\n".data(using: .utf8)!); continue
+            failed = true; FileHandle.standardError.write("\(printable(path)): No such file or no permission to read it\n".data(using: .utf8)!); continue
         }
         do {
-            let r = try e.transcribeTimed(try readMedia(url))
-            if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
+            // To a person at a terminal, on standard error: a long film is minutes of nothing.
+            let watched = isatty(STDERR_FILENO) == 1
+            let r = try e.transcribeTimed(try readMedia(url)) { done in
+                if watched { FileHandle.standardError.write(Data("\r\(Int(done * 100))%\u{1B}[K".utf8)) }
+                return true
+            }
+            if watched { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
+            // An empty line and success would pass for a text.
+            guard !r.text.isEmpty else { failed = true; FileHandle.standardError.write(Data("\(printable(path)): No speech found\n".utf8)); continue }
+            if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(printable(path)) <==") }
             print(subtitles ? srt(r.cues) : paragraphs(r.text, r.cues))
             fflush(stdout)   // in order with the errors on standard error
         } catch Failure.noSound {
-            failed = true; FileHandle.standardError.write("\(path): Can’t read sound from this file\n".data(using: .utf8)!)
+            failed = true; FileHandle.standardError.write("\(printable(path)): Can’t read sound from this file\n".data(using: .utf8)!)
         } catch {
-            failed = true; FileHandle.standardError.write("\(path): \(error.localizedDescription)\n".data(using: .utf8)!)
+            failed = true; FileHandle.standardError.write("\(printable(path)): \(error.localizedDescription)\n".data(using: .utf8)!)
         }
     }
     e.release()
@@ -375,6 +388,8 @@ private func send(_ line: String, edit: Bool = false) -> Never {
 func request(_ line: String) -> String? {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { fail("socket: \(String(cString: strerror(errno)))") }
+    var quiet: Int32 = 1   // refused before a long text is read, the write would end this command without a word
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
     var a = unixAddress(controlPath)
     let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
     guard ok else { close(fd); return nil }
@@ -588,6 +603,8 @@ private func kickstartAfterExit() -> Bool {
         if !wait(130, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
     } else if loginService.status == .enabled, kickstartAfterExit() {
         exit(0)
+    } else if !others().isEmpty {
+        exit(0)   // a second copy (`open -n`, another folder) took the socket over, and with its end the first answered no command
     }
 }
 
@@ -636,6 +653,9 @@ func keepWord(_ k: Keep) -> String {
         fullStatus(json: json)
     case "login":
         guard tail.count == 1, let on = ["on": true, "off": false][tail[0]] else { fail(usage) }
+        let ran = !others().isEmpty
+        // Refused by macOS after the running copy was quit: it is started again, or the key would be dead.
+        func back() { if ran && others().isEmpty { openApp() } }
         do {
             if on {
                 if loginService.status == .requiresApproval {
@@ -656,10 +676,11 @@ func keepWord(_ k: Keep) -> String {
                 if wasRunning { openApp() }
             }
         } catch {
+            back()
             fail("Open at Login could not be turned \(on ? "on" : "off"): \(error.localizedDescription)")
         }
         let now = loginService.status == .enabled
-        guard now == on else { fail("Open at Login is still \(now ? "on" : "off").") }
+        guard now == on else { back(); fail("Open at Login is still \(now ? "on" : "off").") }
         print("openAtLogin: \(on ? "yes" : "no")"); exit(0)
     case "start":
         guard tail.isEmpty else { fail(usage) }
@@ -784,7 +805,9 @@ func keepWord(_ k: Keep) -> String {
     if let state {
         for k in state.keys.sorted() {
             let v = state[k]!
-            print("\(k): \((v as? Bool).map { $0 ? "yes" : "no" } ?? "\(v)")")
+            // A real yes or no: a number of 0 or 1 (a download's progress) passes for a Bool too.
+            let yesNo = CFGetTypeID(v as CFTypeRef) == CFBooleanGetTypeID()
+            print("\(k): " + (yesNo ? (v as? Bool == true ? "yes" : "no") : printable("\(v)")))
         }
     }
     exit(0)
@@ -799,6 +822,7 @@ func keepWord(_ k: Keep) -> String {
     guard text.hasPrefix("ok ") else { fail(text) }
     guard text.hasPrefix("ok downloading") else { print(text.dropFirst(3)); exit(0) }
     FileHandle.standardError.write(Data("Downloading \(m.title) (\(sizeText(m.size)))…\n".utf8))
+    let earlier = appState()?["lastProblemAt"] as? String
     signal(SIGINT, SIG_IGN)
     let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
     interrupt.setEventHandler {
@@ -817,7 +841,8 @@ func keepWord(_ k: Keep) -> String {
             continue
         }
         if m.isHere && cliDefaults.string(forKey: "model") == m.id { print("model: \(m.title.lowercased())"); exit(0) }
-        fail((s["lastProblem"] as? String) ?? "The download of \(m.title) stopped.")
+        // A problem from before this download is not its own.
+        fail((s["lastProblemAt"] as? String) == earlier ? "The download of \(m.title) stopped." : (s["lastProblem"] as? String) ?? "The download of \(m.title) stopped.")
     }
 }
 
@@ -825,8 +850,8 @@ func keepWord(_ k: Keep) -> String {
 // through the running app, which owns the store while it runs.
 @MainActor private func historyCommand(_ tail: [String], usage: String) -> Never {
     switch tail.first {
-    case nil, "--json"?, "--search"?: listHistory(tail, usage: usage)
-    case let n? where Int(n) != nil: listHistory(tail, usage: usage)
+    case nil, "--json"?, "--search"?: listHistory(tail, usage: usage, ids: true)
+    case let n? where Int(n) != nil: listHistory(tail, usage: usage, ids: true)
     case "deleted"?:
         var args = Array(tail.dropFirst()), limit = 1000
         let json = args.contains("--json"); args.removeAll { $0 == "--json" }
@@ -841,14 +866,20 @@ func keepWord(_ k: Keep) -> String {
             })
         }
         for r in rows {
-            print("\(r.id?.uuidString ?? "")\t\(History.daysLeft(r)) days left\t\(printable(r.text ?? "").replacingOccurrences(of: "\n", with: " "))")
+            print("\(r.id?.uuidString ?? "")\t\(History.daysLeft(r)) days left\t\(r.notTranscribed ? "(not transcribed)" : printable(r.text ?? "").replacingOccurrences(of: "\n", with: " "))")
         }
         exit(0)
     case "delete"?, "recover"?:
         guard tail.count >= 2 else { fail(usage) }
         say(["history"] + tail)
     case "erase"?:
-        if tail == ["erase", "--all"] { say(["history", "erase-deleted", "all"]) }
+        if tail.contains("--all") {
+            guard tail == ["erase", "--all"] || Set(tail) == ["erase", "--all", "--yes"] else { fail(usage) }
+            // As `keep` does where the window asks: the number first.
+            let n = History.shared.trash().count
+            if n > 0 && !tail.contains("--yes") { fail("This deletes \(n) recordings forever: run again with --yes.") }
+            say(["history", "erase-deleted", "all"])
+        }
         guard tail.count >= 2, !tail.contains("--all") else { fail(usage) }
         say(["history"] + tail)
     case "text"?:
@@ -881,7 +912,7 @@ func keepWord(_ k: Keep) -> String {
     }
     let e = cliEngine(m)
     let text: String
-    do { text = try e.transcribe(try readMedia(audio)) } catch { fail("Transcription failed: \(error)") }
+    do { text = try e.transcribe(try readMedia(audio)) } catch { e.release(); fail("Transcription failed: \(error)") }
     e.release()
     guard !text.isEmpty else { fail("No speech found") }
     say(["history", "again", r.id?.uuidString ?? id, m.id, text])

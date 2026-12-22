@@ -139,6 +139,8 @@ private var onHotKeyUp: (() -> Void)?
         if new.mods & (cmdKey | optionKey | controlKey) == 0 && functionKeys[new.key] == nil && !(cancel && new.key == kVK_Escape) {
             return "Needs ⌘, ⌥ or ⌃"
         }
+        // STT pastes with it, and would hear its own press.
+        if new.mods == cmdKey, new.key == keyCode(of: "v") { return "STT pastes with ⌘V" }
         let d = UserDefaults.standard
         if cancel {
             if new == shortcut { return "Already in use" }
