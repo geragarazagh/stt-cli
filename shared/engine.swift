@@ -130,12 +130,12 @@ final class Engine: @unchecked Sendable {
     }
 
     // A piece the model could not end (it ran out of room or began to repeat itself) comes back as an error with what was
-    // read up to there. That is the piece's text, and the reruns below judge it as any other: one such piece of thirty
-    // seconds would otherwise throw a dictation of ten minutes away.
-    private func whole(_ session: Session, _ piece: [Float], options: RunOptions) throws -> Transcript {
-        do { return try session.run(piece, options: options) }
-        catch TranscribeError.outputTruncated(_, let partial?) { return partial }
-        catch TranscribeError.outputRepetition(_, let partial?) { return partial }
+    // read up to there (`cut`). The reruns below are tried for a whole one; none, and what there is goes in with «[…]» after it,
+    // so the hole is seen: one such piece of thirty seconds would otherwise throw a dictation of ten minutes away.
+    private func whole(_ session: Session, _ piece: [Float], options: RunOptions) throws -> (run: Transcript, cut: Bool) {
+        do { return (try session.run(piece, options: options), false) }
+        catch TranscribeError.outputTruncated(_, let partial?) { return (partial, true) }
+        catch TranscribeError.outputRepetition(_, let partial?) { return (partial, true) }
     }
 
     private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
@@ -144,10 +144,10 @@ final class Engine: @unchecked Sendable {
             if let shouldGoOn, !shouldGoOn(Double(i) / Double(all.count)) { throw Failure.stopped }
             // People mostly stay in one language, so the last one is tried first and a second run happens only on a change.
             let hint = prompt(forced ?? language, after: p.text)
-            var run = try whole(session, piece, options: options(forced ?? language, after: p.text))
+            var (run, cut) = try whole(session, piece, options: options(forced ?? language, after: p.text))
             if isWhisper, forced == nil, p.count == 0, run.language != language {
                 language = run.language
-                if prompt(language, after: p.text) != hint { run = try whole(session, piece, options: options(language, after: p.text)) }
+                if prompt(language, after: p.text) != hint { (run, cut) = try whole(session, piece, options: options(language, after: p.text)) }
             }
             // Whisper Turbo sometimes stops after a few words: «Vielen Dank.» or «Grazie.» for fifteen seconds of a speech,
             // or loops one phrase. Measured on 320 parliament speeches in eight languages (VoxPopuli): 20 pieces. The same
@@ -159,15 +159,22 @@ final class Engine: @unchecked Sendable {
             // A garbled piece (garbled() below) goes the same way, with one more tier at 0.4; a rerun that reads as
             // speech replaces it whatever its length.
             let seconds = Double(piece.count) / 16000, said = forced ?? run.language ?? language
-            if isWhisper, piece.count >= 3 * 16000, collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
+            if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
                     temperature: t, temperatureInc: 0, seed: t == nil ? nil : 1))) }
+                var silent = 0
                 for o in [tier(nil), tier(0.2), tier(0.4)] {
-                    let again = try whole(session, piece, options: o)
+                    let (again, againCut) = try whole(session, piece, options: o)
                     let broken = garbled(run.text, language: said), clean = !looped(again.text) && !garbled(again.text, language: said)
-                        && !again.text.trimmingCharacters(in: .whitespaces).isEmpty   // nothing at all reads as clean, and took the piece with it
-                    if clean, broken || looped(run.text) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { run = again }
-                    if !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
+                    // Nothing at all reads as clean too, and one such try took the piece with it; three of three mean there is
+                    // no speech in it, and the garble was the invention.
+                    if again.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                        silent += 1
+                        if silent == 3, broken { (run, cut) = (again, false) }
+                        continue
+                    }
+                    if clean, !againCut, cut || broken || looped(run.text) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { (run, cut) = (again, false) }
+                    if !cut, !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
             }
             p.spoken = forced ?? run.language ?? language ?? p.spoken
@@ -175,6 +182,7 @@ final class Engine: @unchecked Sendable {
                 p.words.append(TimedWord(start: original(Int(max(w.t0Ms, 0)) * 16, map), end: original(Int(max(w.t1Ms, 0)) * 16, map), text: w.text))
             }
             var t = dropCredits(run.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            if cut { t += t.isEmpty ? "[…]" : " […]" }
             // Every piece comes back as if it opened a sentence. Inside a sentence it doesn't, and Latin names keep their capital.
             if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic,
                t.dropFirst().first?.isUppercase != true {   // «США», «МВД» stay
@@ -431,7 +439,7 @@ func clean(_ text: String, language: String? = nil) -> String {
     }
     // French writes a space before ? and !.
     let marks = language == "fr" ? ",.…" : ",.?!…"
-    for (a, b) in [("  +", " "), (" ([\(marks)])(?![\\p{L}\\p{N}])", "$1"), (",([,.?!…])", "$1"), ("^(?:[ ,…]|\\.(?![\\p{L}\\p{N}]))+", ""), (" +$", "")] {
+    for (a, b) in [("  +", " "), (" ([\(marks)])(?![\\p{L}\\p{N}])", "$1"), (",([,.?!…])", "$1"), (", ([?!])", " $1"), ("^(?:[ ,…]|\\.(?![\\p{L}\\p{N}]))+", ""), (" +$", "")] {
         s = s.replacingOccurrences(of: a, with: b, options: .regularExpression)
     }
     return s
