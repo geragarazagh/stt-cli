@@ -88,7 +88,8 @@ func removeRetiredModels() {
 
 // Any file AVFoundation can open, video included: the first audio track as 16 kHz mono.
 func readMedia(_ url: URL) throws -> [Float] {
-    let asset = AVURLAsset(url: url)
+    // A movie can be only a pointer to sound elsewhere, on the network too: nothing outside the file itself is opened.
+    let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
     guard let track = asset.tracks(withMediaType: .audio).first else { throw Failure.noSound }
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
