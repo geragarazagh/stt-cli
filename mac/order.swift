@@ -73,10 +73,11 @@ final class RecordingOrder: @unchecked Sendable {   // `mine` and `others` guard
     }
 
     private func heard(_ n: Notification) {
-        guard let s = n.object as? String, let p = Int32(s), p != pid else { return }
+        guard let s = n.object as? String, let p = Int32(s), p > 1, p != pid else { return }   // 0 and 1 are never a recording app, and always alive
         let i = n.userInfo
         lock.lock()
         if let started = (i?["started"] as? NSNumber)?.doubleValue, started > 0,
+           started < Date().timeIntervalSince1970 + 2,   // a start to come would own the cancel key for ever
            let key = (i?["key"] as? NSNumber)?.intValue, let mods = (i?["mods"] as? NSNumber)?.intValue {
             others[p] = Entry(started: started, key: key, mods: mods)
         } else {
