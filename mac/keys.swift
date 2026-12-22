@@ -150,7 +150,6 @@ private var onHotKeyUp: ((TimeInterval) -> Void)?
         }
         // STT pastes with it, and would hear its own press.
         if new.mods == cmdKey, new.key == keyCode(of: "v") { return "STT pastes with ⌘V" }
-        if usedByApps(new) { return "Apps use this shortcut" }
         let d = UserDefaults.standard
         if cancel {
             if new == shortcut { return "Already in use" }
@@ -160,6 +159,7 @@ private var onHotKeyUp: ((TimeInterval) -> Void)?
             return nil
         }
         if new == cancelKey { return "Already in use" }
+        if usedByApps(new) { return "Apps use this shortcut" }   // the cancel key is taken only while a recording runs
         if !tapOwnsKeys && takenByMacOS(new) { return "Conflicts with macOS" }
         if register(new) != noErr && !tapOwnsKeys { _ = register(shortcut); return "This shortcut can’t be used" }
         shortcut = new

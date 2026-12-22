@@ -584,8 +584,25 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
     }
 
-    // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news.
-    @objc private func accessChanged() { Access.shared.changedNow() }
+    // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news. AXIsProcessTrusted can go on
+    // saying yes after it was taken away, so the tap is dropped and made anew (tryTap): that only works with the permission.
+    // Not during a recording, whose end the tap is waiting for; watchTrust goes on looking then.
+    @objc private func accessChanged() {
+        Access.shared.changedNow()
+        for wait in [0.5, 5] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.keyTap != nil, self.idle else { return }
+            self.dropTap()
+            self.tryTap()
+        } }
+    }
+
+    private func dropTap() {
+        keyTap?.stop()
+        keyTap = nil
+        keys.tapOwnsKeys = false
+        keys.register(keys.shortcut)
+        syncTapState()
+    }
 
     // Accessibility can be granted at any moment after launch, and on macOS 27 this process never learns of it: access.swift.
     private var tapLooking = false
@@ -612,14 +629,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // It can be taken away while STT runs too (switched off and on in System Settings): the tap is dead or worse then, so the
     // Carbon key comes back and the wait for the grant begins again.
     private func watchTrust() {
+        let watched = keyTap
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.keyTap != nil else { return }
+            guard let self, self.keyTap != nil, self.keyTap === watched else { return }   // one watch per tap
             if AXIsProcessTrusted() { self.watchTrust(); return }
-            self.keyTap?.stop()
-            self.keyTap = nil
-            self.keys.tapOwnsKeys = false
-            self.keys.register(self.keys.shortcut)
-            self.syncTapState()
+            self.dropTap()
             self.tryTap()
         }
     }
