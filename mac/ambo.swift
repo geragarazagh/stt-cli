@@ -31,6 +31,7 @@ let amboRequirement = #"anchor apple generic and certificate leaf[subject.OU] = 
 /// Sound coming from a phone, until it is read.
 private final class Coming {
     var samples: [Float] = []
+    var last = Date()   // when some came
     var readTo = 0, lookedAt = 0, looking = false
     var secondTo = 0, secondLooking = false
     let number: Int
@@ -68,7 +69,8 @@ private final class Coming {
     }
 
     /// Sound from a phone is still coming: an update waits for it.
-    var receiving: Bool { !coming.isEmpty }
+    // A phone that went silent for a minute is not waited for.
+    var receiving: Bool { coming.values.contains { $0.last.timeIntervalSinceNow > -60 } }
 
     func ready() { say(["is": "ready", "model": app.current != nil]) }
 
@@ -133,7 +135,7 @@ private final class Coming {
             let new = Self.samples(data), known = c.samples.count - from
             guard new.count > known else { return }
             guard c.samples.count + new.count - known <= Self.mostSamples else { return }
-            c.samples.append(contentsOf: new[known...])
+            c.samples.append(contentsOf: new[known...]); c.last = Date()
             app.readAhead(c.samples, c.number, from: c.readTo, looked: c.lookedAt, looking: c.looking, second: false) { c.looking = true; c.lookedAt = $0 } then: { c.readTo = $0; c.looking = false }
             app.readAhead(c.samples, c.number, from: c.secondTo, looked: c.secondTo, looking: c.secondLooking, second: true) { _ in c.secondLooking = true } then: { c.secondTo = $0; c.secondLooking = false }
         case "end":
@@ -237,7 +239,7 @@ extension App {
 
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
-    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, saved: Unfinished? = nil) {
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, saved: Unfinished? = nil, waiters: [(String) -> Void] = []) {
         working += 1; dictating += 1
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
@@ -253,21 +255,20 @@ extension App {
             var d: [String: Any] = id.map { ["id": $0] } ?? [:]
             if let failure {
                 report(L("Transcription failed"), "\(failure)")
-                _ = History.shared.addCancelled(samples: pcm, model: model, language: language)   // the words are not lost with the reading
-                saved?.discard()
+                History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: model, language: language))   // the words are not lost with the reading
                 working -= 1; dictating -= 1
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
                 d["is"] = "text"; d["text"] = text
                 d["marked"] = marked(text, second: words, doubts: two) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
-                if text.isEmpty, pcm.count >= 5 * 16000 { _ = History.shared.addCancelled(samples: pcm, model: model, language: language) }
-                History.shared.add(text: text, samples: pcm, model: model, language: language) { _ in
-                    saved?.discard()
+                if text.isEmpty, pcm.count >= 5 * 16000 { noSpeech(pcm, m, language) }
+                History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
+                    if r != nil || text.isEmpty || History.shared.keep == .never { saved?.discard() }
                     self.working -= 1; self.dictating -= 1
                 }
             }
-            handOut(text)
+            handOut(text, to: waiters)
             l.say(d)
         }
     }

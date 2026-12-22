@@ -8,7 +8,7 @@
 //   is on another device simply has no audioURL.
 // - The folder appears with the first record and nothing is created before (a person who never dictates gets nothing).
 // - Keep: all, the last N, N days (30 by default, his word 2026-11-11: «как у всех стандартных приложений, месяц»), or
-//   never (no history at all); each Mac its own (store.swift, synced). What the setting no longer allows is erased
+//   never (no history at all); each Mac has its own. What the setting no longer allows is erased
 //   outright: the person chose the period.
 // - Delete moves a record to Recently Deleted for 30 days, as Voice Memos does (his choice 2026-11-11); Recover brings
 //   it back; Delete Forever, Delete All and the 30 days erase the row and its audio together. Purging runs after every
@@ -17,6 +17,7 @@
 //   model kept beside the new one and a mapping (Core Data cannot infer a migration from a model it can't find).
 import CoreData
 import AVFoundation
+import SQLite3
 
 let historyFolder = appFolder.appendingPathComponent("History", isDirectory: true)
 
@@ -142,7 +143,7 @@ enum KeepMenu {
     func add(text: String, samples: [Float], model: String, language: String?) -> Recording? {
         guard keep != .never, !text.isEmpty, open(create: true) != nil else { return nil }
         let id = UUID()
-        return insert(id, saved: writeAudio(samples, to: historyFolder.appendingPathComponent(id.uuidString + ".m4a")),
+        return insert(id, saved: writeAudio(samples, to: historyFolder.appendingPathComponent(id.uuidString + ".m4a")), at: Date(),
                       text: text, samples: samples, model: model, language: language)
     }
 
@@ -150,21 +151,24 @@ enum KeepMenu {
     // took, and the ⌘V of its own text, due 60 ms after delivery, waited behind it. `done` on the main thread.
     func add(text: String, samples: [Float], model: String, language: String?, done: @escaping @MainActor (Recording?) -> Void) {
         guard keep != .never, !text.isEmpty, open(create: true) != nil else { done(nil); return }
-        let id = UUID(), url = historyFolder.appendingPathComponent(id.uuidString + ".m4a")
+        // Its time is now, not when the encoding ends: a short one after a long one would stand before it.
+        let id = UUID(), url = historyFolder.appendingPathComponent(id.uuidString + ".m4a"), at = Date()
         DispatchQueue.global(qos: .userInitiated).async {
             let saved = writeAudio(samples, to: url)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { done(self.insert(id, saved: saved, text: text, samples: samples, model: model, language: language)) }
+                MainActor.assumeIsolated { done(self.insert(id, saved: saved, at: at, text: text, samples: samples, model: model, language: language)) }
             }
         }
     }
 
-    private func insert(_ id: UUID, saved: Bool, text: String, samples: [Float], model: String, language: String?) -> Recording? {
+    private func insert(_ id: UUID, saved: Bool, at: Date, text: String, samples: [Float], model: String, language: String?) -> Recording? {
         let name = id.uuidString + ".m4a"
         guard let ctx = open(create: true)?.viewContext else { return nil }
         let r = Recording(context: ctx)
-        r.id = id; r.created = Date(); r.duration = Double(samples.count) / 16000
-        r.text = text; r.model = model; r.language = language; r.audio = saved ? name : nil
+        r.id = id; r.created = at; r.duration = Double(samples.count) / 16000
+        r.text = text; r.model = model; r.language = language; r.audio = nil
+        // The folder may have gone while it was encoded (the last recording erased): then there is no sound to name.
+        if saved, FileManager.default.fileExists(atPath: historyFolder.appendingPathComponent(name).path) { r.audio = name }
         // Without its row (a full disk, a damaged store) the sound would lie there where nothing shows or erases it.
         guard save() else { try? FileManager.default.removeItem(at: historyFolder.appendingPathComponent(name)); return nil }
         purge()
@@ -190,17 +194,26 @@ enum KeepMenu {
         return r
     }
 
-    // At launch: dictations an earlier run did not live to finish (unfinished.swift) go to Recently Deleted. How many.
-    func takeUnfinished(model: String, language: String?) -> Int {
-        var n = 0
+    // At launch: dictations an earlier run did not live to finish (unfinished.swift) go to Recently Deleted. The app then
+    // transcribes them (rescued), and with a text they are in the list; one that brings the engine down is not tried twice.
+    func takeUnfinished(model: String, language: String?) -> [Recording] {
+        var taken: [Recording] = []
         for (url, samples, at) in Unfinished.left() {
-            let kept = addCancelled(samples: samples, model: model, language: language, said: at) != nil
-            if kept { n += 1 }
+            let kept = addCancelled(samples: samples, model: model, language: language, said: at)
+            if let kept { taken.append(kept) }
             // Too short to miss or history off: nothing to wait for. Not kept for another reason: tried again at the next launch.
-            if kept || !History.keepsCancelled(samples: samples.count, keep: keep) { Unfinished.remove(url) }
+            if kept != nil || !keeps(samples) { Unfinished.remove(url) }
         }
-        return n
+        return taken
     }
+
+    // The text of a rescued one: out of Recently Deleted, into the list, at the time it was said.
+    func rescued(_ r: Recording, text: String) { r.text = text; recover([r]) }
+
+    // The copy on disk of a dictation that got no text goes once its sound is in the history or was never to be kept. The
+    // history could not take it (a full disk, a damaged store): it stays for the next launch.
+    func settle(_ copy: Unfinished?, _ samples: [Float], kept: Recording?) { if kept != nil || !keeps(samples) { copy?.discard() } }
+    private func keeps(_ samples: [Float]) -> Bool { History.keepsCancelled(samples: samples.count, keep: keep) }
 
     func edit(_ r: Recording, text: String) {
         guard r.text != text else { return }
@@ -220,13 +233,25 @@ enum KeepMenu {
     }
 
     // For ever: the rows and their audio; the caller has asked the person once.
-    func erase(_ rs: [Recording]) {
-        guard let ctx = context else { return }
+    @discardableResult func erase(_ rs: [Recording]) -> Bool {
+        guard let ctx = context else { return false }
         let sounds = rs.compactMap(\.audioURL)
         rs.forEach(ctx.delete)
-        guard save() else { return }   // the texts are still there, and so is their sound
+        guard save() else { return false }   // the texts are still there, and so is their sound
         for u in sounds { try? FileManager.default.removeItem(at: u) }
+        emptyLog()
         tidy()
+        return true
+    }
+
+    // The words erased are still in SQLite's log beside the database until it is written over: it is folded in and cut to nothing.
+    private func emptyLog() {
+        var db: OpaquePointer?
+        if sqlite3_open_v2(historyFolder.appendingPathComponent("History.sqlite").path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK {
+            sqlite3_busy_timeout(db, 500)
+            sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
+        }
+        sqlite3_close(db)
     }
 
     // What a period counts from: the last thing the person did with the recording (made it, changed it, took it back).

@@ -26,32 +26,38 @@ if CommandLine.arguments.count > 1 {   // the run that dies in the middle of a d
 let p = Process(); p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]); p.arguments = ["die"]; try! p.run(); p.waitUntilExit()
 check("a killed run leaves its recording", files().count == 1)
 check("only its owner may read it", (try! fm.attributesOfItem(atPath: unfinishedFolder.appendingPathComponent(files()[0]).path)[.posixPermissions] as! Int) == 0o600)
-check("one is taken back", h.takeUnfinished(model: "m", language: nil) == 1)
+check("one is taken back", h.takeUnfinished(model: "m", language: nil).count == 1)
 let r = h.trash()[0]
 check("in Recently Deleted, whole, with its sound and no text", h.trash().count == 1 && r.duration == 3 && r.audioURL != nil && r.notTranscribed)
 check("nothing is left of the copy", !fm.fileExists(atPath: unfinishedFolder.path))
 let live = Unfinished(); live.append(sound); live.settle()
-check("one still being said is not taken", h.takeUnfinished(model: "m", language: nil) == 0 && files().count == 1)
+check("one still being said is not taken", h.takeUnfinished(model: "m", language: nil).isEmpty && files().count == 1)
 live.replace(Array(sound[0..<20_000])); live.settle()
 check("the end replaces what was written so far", (try! Data(contentsOf: live.url)).count == 40_000)
+let whole = Unfinished(); whole.append(Array(sound[0..<9_000])); whole.append(Array(sound[9_000...])); whole.settle()
+check("written in parts, it is the sound itself", Unfinished.left().isEmpty && (try! Data(contentsOf: whole.url)).count == 96_000); whole.discard(); whole.settle()
 live.discard(); live.settle()
 check("discarded, it is gone", !fm.fileExists(atPath: unfinishedFolder.path))
 let short = Unfinished(); short.append([0.1, 0.2]); short.settle(); let copy = unfinishedFolder.appendingPathComponent("x.pcm"); try! fm.copyItem(at: short.url, to: copy); short.discard(); short.settle()
-check("a slip of the key is not kept and not left", h.takeUnfinished(model: "m", language: nil) == 0 && files().isEmpty)
+check("a slip of the key is not kept and not left", h.takeUnfinished(model: "m", language: nil).isEmpty && files().isEmpty)
 // Recovered long after it was said, then transcribed again: the period counts from the recovery.
 r.created = Date().addingTimeInterval(-90 * 86400); h.recover([r]); h.edit(r, text: "words"); h.purge()
 check("a recovered recording outlives the purge", h.all().count == 1)
 var landed = false
 h.add(text: "secretphrase one two three", samples: sound, model: "m", language: "ru") { x in landed = x?.audioURL != nil }
-while !landed && fails < 5 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)); if h.all().count == 2 && !landed { break } }
+let until = Date().addingTimeInterval(10); while !landed && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
 check("a text saved off the main thread has its sound", landed && h.all().count == 2)
 h.erase(h.all().filter { $0.text?.hasPrefix("secretphrase") == true })
 let left = ["History.sqlite", "History.sqlite-wal"].map { (try? Data(contentsOf: historyFolder.appendingPathComponent($0))) ?? Data() }
 check("erased words are not in the database", left[0].range(of: Data("secretphrase".utf8)) == nil)
-print("in the write-ahead log: \(left[1].range(of: Data("secretphrase".utf8)) == nil ? "no" : "yes")")
+check("nor in its log", left[1].range(of: Data("secretphrase".utf8)) == nil)
 Store.shared.keep = "never"
 let off = Unfinished(); off.append(sound); off.settle(); try? fm.createDirectory(at: unfinishedFolder, withIntermediateDirectories: true); try! fm.copyItem(at: off.url, to: copy); off.discard(); off.settle()
-check("with history off nothing is kept", h.takeUnfinished(model: "m", language: nil) == 0 && files().isEmpty)
+check("with history off nothing is kept", h.takeUnfinished(model: "m", language: nil).isEmpty && files().isEmpty)
+Store.shared.keep = "days:30"
+let lost = Unfinished(); lost.append(sound); lost.settle()
+h.settle(lost, sound, kept: nil); lost.settle(); check("not taken by the history, the copy stays", files().count == 1)
+lost.discard(); lost.settle()
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 }
 SWIFT

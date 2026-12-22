@@ -19,7 +19,8 @@ stt-cli login on
 Or download [`STT.dmg`](https://github.com/geragarazagh/stt-cli/releases/latest/download/STT.dmg), put STT.app where you keep it, and link the command:
 
 ```sh
-ln -s /path/to/STT.app/Contents/MacOS/STT /usr/local/bin/stt-cli
+sudo mkdir -p /usr/local/bin
+sudo ln -s /path/to/STT.app/Contents/MacOS/STT /usr/local/bin/stt-cli
 ```
 
 ## Commands

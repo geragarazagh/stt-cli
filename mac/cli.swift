@@ -323,6 +323,8 @@ private func isRunning() -> Bool {
     else { fail("No model: choose one of \(cliName) models") }
     let e = cliEngine(m)
     var failed = false
+    let watched = isatty(STDERR_FILENO) == 1
+    func clear() { if watched { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) } }
     for (i, path) in paths.enumerated() {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
@@ -330,20 +332,21 @@ private func isRunning() -> Bool {
         }
         do {
             // To a person at a terminal, on standard error: a long film is minutes of nothing.
-            let watched = isatty(STDERR_FILENO) == 1
             let r = try e.transcribeTimed(try readMedia(url)) { done in
                 if watched { FileHandle.standardError.write(Data("\r\(Int(done * 100))%\u{1B}[K".utf8)) }
                 return true
             }
-            if watched { FileHandle.standardError.write(Data("\r\u{1B}[K".utf8)) }
+            clear()
             // An empty line and success would pass for a text.
             guard !r.text.isEmpty else { failed = true; FileHandle.standardError.write(Data("\(printable(path)): No speech found\n".utf8)); continue }
             if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(printable(path)) <==") }
             print(subtitles ? srt(r.cues) : paragraphs(r.text, r.cues))
             fflush(stdout)   // in order with the errors on standard error
         } catch Failure.noSound {
+            clear()
             failed = true; FileHandle.standardError.write("\(printable(path)): Can’t read sound from this file\n".data(using: .utf8)!)
         } catch {
+            clear()
             failed = true; FileHandle.standardError.write("\(printable(path)): \(error.localizedDescription)\n".data(using: .utf8)!)
         }
     }
@@ -817,12 +820,12 @@ func keepWord(_ k: Keep) -> String {
 // command waits for it, its progress on standard error. ^C cancels the download, as the window's Cancel.
 @MainActor private func useModel(_ name: String) -> Never {
     guard let m = modelNamed(name) else { fail("No model «\(name)»: \(models.map { $0.title.lowercased() }.joined(separator: ", ")).") }
+    let earlier = appState()?["lastProblemAt"] as? String
     guard let data = try? JSONSerialization.data(withJSONObject: ["model", m.id]),
           let text = request(String(decoding: data, as: UTF8.self) + "\n") else { fail("STT is not running: \(cliName) start") }
     guard text.hasPrefix("ok ") else { fail(text) }
     guard text.hasPrefix("ok downloading") else { print(text.dropFirst(3)); exit(0) }
     FileHandle.standardError.write(Data("Downloading \(m.title) (\(sizeText(m.size)))…\n".utf8))
-    let earlier = appState()?["lastProblemAt"] as? String
     signal(SIGINT, SIG_IGN)
     let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
     interrupt.setEventHandler {
@@ -861,12 +864,13 @@ func keepWord(_ k: Keep) -> String {
         if json {
             printJSON(rows.map { r -> [String: Any] in
                 ["id": r.id?.uuidString ?? "", "created": r.created.map { fmt.string(from: $0) } ?? "",
-                 "deleted": r.removed.map { fmt.string(from: $0) } ?? "", "daysLeft": History.daysLeft(r),
+                 "deleted": r.removed.map { fmt.string(from: $0) } ?? "", "daysLeft": History.daysLeft(r), "transcribed": !r.notTranscribed,
+                 "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
                  "text": printable(r.text ?? "")]
             })
         }
         for r in rows {
-            print("\(r.id?.uuidString ?? "")\t\(History.daysLeft(r)) days left\t\(r.notTranscribed ? "(not transcribed)" : printable(r.text ?? "").replacingOccurrences(of: "\n", with: " "))")
+            print("\(r.id?.uuidString ?? "")\t\(r.created.map { fmt.string(from: $0) } ?? "")\t\(String(format: "%.1fs", r.duration))\t\(History.daysLeft(r)) days left\t\(r.notTranscribed ? "(not transcribed)" : printable(r.text ?? "").replacingOccurrences(of: "\n", with: " "))")
         }
         exit(0)
     case "delete"?, "recover"?:

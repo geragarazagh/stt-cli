@@ -64,7 +64,7 @@ stt-cli restore-words; stt-cli restore-pairs   # bring back removed built-in ent
 ## History
 
 ```sh
-stt-cli history 20 [--search QUERY] [--json]   # same as --history; ids in --json
+stt-cli history 20 [--search QUERY] [--json]   # as --history, each line with its ID first
 stt-cli history deleted [--json]               # Recently Deleted, erased after 30 days
 stt-cli history delete ID...                   # to Recently Deleted (an id or its first 8+ characters)
 stt-cli history recover ID...

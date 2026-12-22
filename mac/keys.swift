@@ -76,6 +76,8 @@ func parseShortcut(_ raw: String) -> Shortcut? {
     if let k = functionKeys.first(where: { $0.value.lowercased() == word })?.key { return Shortcut(key: k, mods: mods) }
     guard last.count == 1 else { return nil }
     let k = keyCode(of: word)
+    // A sign typed with Shift is pressed with it: cmd++ is ⇧⌘=. A digit is its key whatever the layout has there (French).
+    if last.first?.isNumber != true, keyName(k).lowercased() != word { mods |= shiftKey }
     // keyCode(of:) falls back to V when the layout has no such character.
     guard k != kVK_ANSI_V || word == "v" else { return nil }
     return Shortcut(key: k, mods: mods)
@@ -93,8 +95,8 @@ func takenByMacOS(_ s: Shortcut) -> Bool {
 }
 
 // Carbon's handler is a C function and can capture nothing.
-private var onHotKey: (() -> Void)?
-private var onHotKeyUp: (() -> Void)?
+private var onHotKey: ((TimeInterval) -> Void)?
+private var onHotKeyUp: ((TimeInterval) -> Void)?
 
 @MainActor final class Keys {
     var shortcut: Shortcut { didSet { onChange?() } }
@@ -103,7 +105,7 @@ private var onHotKeyUp: (() -> Void)?
     var onChange: (() -> Void)?
     private var hotKey: EventHotKeyRef?
 
-    init(pressed: @escaping () -> Void, released: @escaping () -> Void) {
+    init(pressed: @escaping (TimeInterval) -> Void, released: @escaping (TimeInterval) -> Void) {
         let d = UserDefaults.standard
         shortcut = d.object(forKey: "key") == nil ? defaultShortcut : Shortcut(key: d.integer(forKey: "key"), mods: d.integer(forKey: "mods"))
         cancelKey = d.object(forKey: "cancelKey") == nil ? defaultCancel : Shortcut(key: d.integer(forKey: "cancelKey"), mods: d.integer(forKey: "cancelMods"))
@@ -113,7 +115,8 @@ private var onHotKeyUp: (() -> Void)?
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
-            DispatchQueue.main.async { if pressed { onHotKey?() } else { onHotKeyUp?() } }
+            let at = ProcessInfo.processInfo.systemUptime   // when the key moved: the press may still be starting the recording
+            DispatchQueue.main.async { if pressed { onHotKey?(at) } else { onHotKeyUp?(at) } }
             return noErr
         }, 2, &specs, nil, nil)
         if register(shortcut) != noErr { problem = "The recording key \(title(shortcut)) can’t be used: set another with \(cliName) key." }

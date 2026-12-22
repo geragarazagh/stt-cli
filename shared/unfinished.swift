@@ -1,9 +1,11 @@
-// The sound of a dictation that has no text yet, on disk: a crash, a power cut or a forced quit in the middle of a long one
+// The sound of a dictation that has no text yet, on disk: a crash or a forced quit in the middle of a long one
 // lost every word of it, since it lay only in memory until the text was made. So the recording is written down as it goes,
 // every 2 seconds, into Application Support/STT/Unfinished, and the file goes the moment the text is in the history (or was
 // withheld, cancelled or found empty). What is found there at a launch had no such end: it is put into Recently Deleted
-// with its sound, as a cancelled dictation is (history.swift, addCancelled), to be recovered and transcribed.
-// - Nothing is written with history off, nor from the moment a password field is active: what is said into one is never kept.
+// with its sound, as a cancelled dictation is (history.swift, addCancelled), and transcribed from there.
+// - Nothing is written with history off, nor of what is said while a password field is active.
+// - In a call only the microphone is written: the other side is mixed in at the stop (call.swift), and a crash loses it.
+// - A power cut can cost the last seconds: they are handed to the drive at every write, and what it still held is gone.
 // - 16-bit mono at 16 kHz, no header: 2 MB a minute, and a file cut anywhere is still sound up to there.
 // - The file is locked while its app lives, so a second copy of STT does not take another's running dictation for a lost one.
 
@@ -20,14 +22,21 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
 
     func append(_ samples: [Float]) {
         guard !samples.isEmpty else { return }
-        queue.async { self.write(samples) }
+        queue.async { _ = self.write(samples, to: self.url) }
     }
 
     // The whole recording as it ended: in a call the other side has been mixed in, which was not in what was written so far.
+    // Written beside the old copy and put in its place, so there is one whole copy at every moment.
     func replace(_ samples: [Float]) {
         queue.async {
-            if self.fd >= 0 { ftruncate(self.fd, 0); lseek(self.fd, 0, SEEK_SET) }
-            self.write(samples)
+            let old = self.fd, new = self.url.appendingPathExtension("new")
+            self.fd = -1
+            if self.write(samples, to: new), rename(new.path, self.url.path) == 0 {
+                if old >= 0 { close(old) }
+            } else {
+                if self.fd >= 0 { unlink(new.path); close(self.fd) }
+                self.fd = old
+            }
         }
     }
 
@@ -43,22 +52,25 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     /// Until everything asked for so far is on disk (the tests, and a quit).
     func settle() { queue.sync {} }
 
-    private func write(_ samples: [Float]) {
+    private func write(_ samples: [Float], to url: URL) -> Bool {
         if fd < 0 {
             try? FileManager.default.createDirectory(at: unfinishedFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { return }
+            guard fd >= 0 else { return false }
             flock(fd, LOCK_EX | LOCK_NB)
         }
         let whole = samples.map { Int16(max(-1, min(1, $0.isFinite ? $0 : 0)) * 32767).littleEndian }
-        whole.withUnsafeBytes { raw in
+        let all = whole.withUnsafeBytes { raw -> Bool in
             var at = 0
             while at < raw.count {
                 let n = Darwin.write(fd, raw.baseAddress! + at, raw.count - at)
-                if n <= 0 { return }   // a full disk: what is there is there
+                if n <= 0 { return false }   // a full disk: what is there is there
                 at += n
             }
+            return true
         }
+        fsync(fd)
+        return all
     }
 
     // What an earlier run left: each file's sound and when it was last written. The caller removes a file once it is kept.
