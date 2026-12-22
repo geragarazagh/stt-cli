@@ -588,9 +588,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     @objc private func accessChanged() { Access.shared.changedNow() }
 
     // Accessibility can be granted at any moment after launch, and on macOS 27 this process never learns of it: access.swift.
-    private var looking = false
+    private var tapLooking = false
     func tryTap() {
-        guard keys?.tapOwnsKeys == false, !looking else { return }
+        guard keys?.tapOwnsKeys == false, !tapLooking else { return }
         // The check comes first: asking for a tap without the grant can raise a dialog of its own.
         if AXIsProcessTrusted(), let state = currentTapState,
            let tap = KeyTap(state: state, onAction: { [weak self] action in
@@ -604,8 +604,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             watchTrust()
         } else {
             Access.shared.look()
-            looking = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.looking = false; self.tryTap() }
+            tapLooking = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tapLooking = false; self.tryTap() }
         }
     }
 
