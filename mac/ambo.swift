@@ -235,7 +235,7 @@ extension App {
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
     func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?) {
-        working += 1
+        working += 1; dictating += 1
         let first = engine, second = self.second, two = secondLoaded, model = current?.id ?? ""
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
@@ -246,7 +246,7 @@ extension App {
             second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { words = second.words } }
         }
         group.notify(queue: .main) { [self] in
-            working -= 1
+            working -= 1; dictating -= 1
             secondDone()
             var d: [String: Any] = id.map { ["id": $0] } ?? [:]
             if let failure {

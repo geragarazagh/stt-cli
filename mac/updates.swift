@@ -36,6 +36,9 @@ extension URLSessionConfiguration {
         if let a = class_getClassMethod(c, NSSelectorFromString("defaultSessionConfiguration")),
            let b = class_getClassMethod(c, #selector(URLSessionConfiguration.memoryOnly)) { method_exchangeImplementations(a, b) }
         Self.removeEmptyLeftovers()
+        // «Skip This Version» of the windowed STT lies in the settings both editions share, and their numbers differ: a version
+        // skipped there would silence every update here up to that number.
+        for k in ["SUSkippedVersion", "SUSkippedMajorVersion", "SUSkippedMajorSubreleaseVersion"] { UserDefaults.standard.removeObject(forKey: k) }
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
         do { try updater.start() } catch { FileHandle.standardError.write(Data("STT: updates off: \(error)\n".utf8)) }
         DistributedNotificationCenter.default().addObserver(forName: sttUpdateRequest, object: nil, queue: .main) { [weak self] n in

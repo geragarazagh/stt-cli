@@ -69,7 +69,8 @@ final class Engine: @unchecked Sendable {
     func prompt(_ code: String?, after text: String) -> String {
         guard let code else { return "" }
         let example = punctuationExamples[code] ?? ""
-        let words = ownWords + (nameLanguages.contains(code) ? builtIn : [])
+        // «<|…|>» is the model's own control mark: in the prompt it ends every recognition.
+        let words = ownWords.filter { !$0.contains("<|") } + (nameLanguages.contains(code) ? builtIn : [])
         let tail = String(text.suffix(200))
         let room = promptTokens - min(tokens(tail), contextTokens)
         func head(_ n: Int) -> String { (n > 0 ? words.prefix(n).joined(separator: ", ") + ". " : "") + example }
@@ -161,7 +162,8 @@ final class Engine: @unchecked Sendable {
             }
             var t = dropCredits(run.text.trimmingCharacters(in: .whitespacesAndNewlines))
             // Every piece comes back as if it opened a sentence. Inside a sentence it doesn't, and Latin names keep their capital.
-            if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic {
+            if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic,
+               t.dropFirst().first?.isUppercase != true {   // «США», «МВД» stay
                 t = first.lowercased() + t.dropFirst()
             }
             if !t.isEmpty { p.text += (p.text.isEmpty ? "" : " ") + t }
@@ -282,6 +284,7 @@ final class Engine: @unchecked Sendable {
 
     // Speech only, in pieces of at most about 30 s, cut at pauses. A pause inside a piece is kept up to 0.3 s.
     private func pieces(_ pcm: [Float]) throws -> [([Float], [Stretch])] {
+        guard !pcm.isEmpty else { return [] }
         guard let vad else { return [(pcm, [(0, 0, pcm.count)])] }
         let rate = 16000, target = 30 * rate, gap = rate * 3 / 10
         let found = try vad.run(pcm, options: VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)).segments
@@ -334,16 +337,20 @@ private let repeats = try! NSRegularExpression(pattern: #"(?<!\w)((?:\w+[,.!?…
 // of a piece of speech. Seen on other people's voice messages and once in his own dictation, always at the end of a piece:
 // «Субтитры сделал DimaTorzok», «Продолжение следует...». Only lines nobody says are listed (subtitle credits in several
 // languages, and «Продолжение следует», which closes a Russian series and never a dictation), and only at a piece's end.
+// The words of a credit are everyday words too («Вчера я субтитры сделал и отправил», «invoice the team at Amara.org»), so
+// a line counts as one only with a credit's own shape: its capital, and after it nothing but the maker's name.
 private let credits = try! NSRegularExpression(pattern: [
-    // a credit line that begins with its own words, also after a comma or a space
-    #"(?:^|(?<=[\s,;:]))(?:Субтит(?:ры|ри)\s+(?:сделал|создавал|подогнал|делал|подготовил|зробив|створив)\b|Редактор\s+субтитров\b"#,
-    #"|Untertitel(?:ung)?\s+(?:im\s+Auftrag|des\s+ZDF|der\s+Amara|von)\b|Sous-titr(?:es|age)\s+(?:réalisés|par|ST)\b)"#,
-    #"(?:[^.!?…]|\.org|(?<=\b\p{Lu})\.)*[.!…]*\s*$"#,   // to the end; «.org» and the dot of an initial don't end it
-    // a sentence naming the subtitle maker, in any language: no comma in it, so no words of the speaker go with it
-    #"|(?:^|(?<=[.!?…]\s))(?:[^.!?…,]|\.org)*?(?:Amara\.org|DimaTorzok)(?:[^.!?…]|\.org)*[.!…]*\s*$"#,
+    // «Субтитры сделал DimaTorzok», «Редактор субтитров А.Семкин Корректор А.Егорова», «Untertitel von Stephanie Geiges»
+    #"(?:^|(?<=[\s,;:]))(?:Субтит(?:ры|ри)\s+(?:сделал|создавал|подогнал|делал|подготовил|зробив|створив)|Редактор\s+субтитров"#,
+    #"|Untertitel(?:ung)?\s+von|Sous-titr(?:es|age)\s+(?:réalisés\s+par|par|ST'?))"#,
+    #"(?![\p{L}])(?:\s*(?:\p{Lu}[\p{L}\p{N}.'’-]*|\d+|&))*[.!…]*\s*$"#,
+    // the broadcasters' own, whatever follows to the end of the sentence
+    #"|(?:^|(?<=[\s,;:]))(?:Untertitel(?:ung)?\s+(?:im\s+Auftrag\s+des\s+ZDF|des\s+ZDF|der\s+Amara)|Sous-titrage\s+(?:ST'|Société))(?:[^.!?…]|\.org)*[.!…]*\s*$"#,
+    // a sentence naming the subtitle maker beside the word for subtitles, in any language; no comma in it
+    #"|(?:^|(?<=[.!?…]\s))(?=[^!?…,]*(?i:subt|sottot|legend|napis|субтит|untertit|sous-titr|ondertit|titul|altyaz|字幕|자막|ترجمة))(?:[^.!?…,]|\.org)*?(?:Amara\.org|DimaTorzok)(?:[^.!?…]|\.org)*[.!…]*\s*$"#,
     // the series ending, only as a sentence of its own with its capital
-    #"|(?:^|(?<=[.!?…]\s))(?-i:Продолжение следует)[.!…]*\s*$"#,
-].joined(), options: .caseInsensitive)
+    #"|(?:^|(?<=[.!?…]\s))Продолжение следует[.!…]*\s*$"#,
+].joined())
 
 // The series ending also comes in the middle of a piece, with its capital and its dots, after a comma, a space or a word:
 // «повторяем, да, Продолжение следует... Повтори круг» (3 times in the author's dictations, 2026-11-10). On 33 160 outputs
@@ -392,6 +399,10 @@ func clean(_ text: String, language: String? = nil) -> String {
         // («толщиной, м-м-м.» > «толщиной.»); one that opened a sentence hands its capital on («Ммм, да.» > «Да.»).
         for m in pattern.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
             guard let r = Range(m.range, in: s) else { continue }
+            // Letters, not sounds: an abbreviation in capitals («МММ», «UM») and the initial of a name («Э. М. Ремарк»).
+            let letters = s[r].filter(\.isLetter)
+            if letters.count > 1, letters.allSatisfy(\.isUppercase) { continue }
+            if letters == "Э", s[r].last == ".", s[r.upperBound...].drop(while: { $0 == " " }).first?.isUppercase == true { continue }
             let found = s[r], before = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
             let opened = before.isEmpty || ".?!…".contains(before.last!), capital = found.first?.isUppercase == true
             s.replaceSubrange(r, with: !opened && found.last.map { ".…".contains($0) } == true ? String(found.last!) : "")
@@ -400,7 +411,7 @@ func clean(_ text: String, language: String? = nil) -> String {
             }
         }
     }
-    for (a, b) in [("  +", " "), (" ([,.?!…])", "$1"), (",([,.?!…])", "$1"), ("^[ ,.…]+", ""), (" +$", "")] {
+    for (a, b) in [("  +", " "), (" ([,.?!…])(?![\\p{L}\\p{N}])", "$1"), (",([,.?!…])", "$1"), ("^(?:[ ,…]|\\.(?![\\p{L}\\p{N}]))+", ""), (" +$", "")] {
         s = s.replacingOccurrences(of: a, with: b, options: .regularExpression)
     }
     return s

@@ -182,7 +182,7 @@ enum KeepMenu {
     }
 
     func recover(_ rs: [Recording]) {
-        for r in rs { r.removed = nil }
+        for r in rs { r.removed = nil; r.edited = Date() }   // its time in the list starts again (since), or the next purge would erase it
         save()
     }
 
@@ -197,6 +197,13 @@ enum KeepMenu {
         tidy()
     }
 
+    // What a period counts from: the last thing the person did with the recording (made it, changed it, took it back).
+    private func since(_ r: Recording) -> Date { max(r.created ?? .distantPast, r.edited ?? .distantPast) }
+    // Beyond the newest N, except what was taken back or changed in the last 30 days.
+    private func beyond(_ rs: [Recording], _ n: Int) -> [Recording] {
+        rs.dropFirst(n).filter { ($0.edited ?? .distantPast) < Date().addingTimeInterval(-Keep.trashDays * 86400) }
+    }
+
     // Recently Deleted older than 30 days goes; then Keep: never empties everything, last N keeps the newest N, days N
     // keeps what is younger.
     func purge() {
@@ -207,10 +214,12 @@ enum KeepMenu {
         switch keep {
         case .all: break
         case .never: if !rs.isEmpty || !trash().isEmpty { erase(rs + trash()) }
-        case .last(let n): if rs.count > n { erase(Array(rs[n...])) }
+        case .last(let n):
+            let gone = beyond(rs, n)
+            if !gone.isEmpty { erase(gone) }
         case .days(let n):
             let edge = Date().addingTimeInterval(-Double(n) * 86400)
-            let gone = rs.filter { ($0.created ?? .distantPast) < edge }
+            let gone = rs.filter { since($0) < edge }
             if !gone.isEmpty { erase(gone) }
         }
     }
@@ -221,14 +230,15 @@ enum KeepMenu {
         switch k {
         case .all: return 0
         case .never: return rs.count + trash().count
-        case .last(let n): return max(0, rs.count - n)
-        case .days(let n): return rs.filter { ($0.created ?? .distantPast) < Date().addingTimeInterval(-Double(n) * 86400) }.count
+        case .last(let n): return beyond(rs, n).count
+        case .days(let n): return rs.filter { since($0) < Date().addingTimeInterval(-Double(n) * 86400) }.count
         }
     }
 
     // With no record left the folder goes too, as the models folder does with the last model.
     private func tidy() {
-        guard all().isEmpty, trash().isEmpty, let c = container else { return }
+        // Counted with a call that can fail: a store that could not be read is not an empty one.
+        guard let c = container, (try? c.viewContext.count(for: NSFetchRequest<Recording>(entityName: "Recording"))) == 0 else { return }
         for s in c.persistentStoreCoordinator.persistentStores { try? c.persistentStoreCoordinator.remove(s) }
         container = nil
         try? FileManager.default.removeItem(at: historyFolder)

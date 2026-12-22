@@ -185,6 +185,8 @@ let presetPairs: [(heard: String, written: String)] = [
     }
 }
 
+nonisolated(unsafe) private let compiled = NSCache<NSString, NSRegularExpression>()   // NSCache is safe on every queue
+
 // The person's replacements on finished text: the heard form as a whole word, any case; a Cyrillic one also with the
 // Russian and Ukrainian case endings after it («клода», «клоду» → «Claude»), since a written name doesn't decline. Several
 // words match with any spaces or hyphens between them. A sentence that began with the heard form keeps its capital.
@@ -196,11 +198,13 @@ func replace(_ text: String, _ pairs: [(heard: String, written: String)]) -> Str
         guard !parts.isEmpty, !written.isEmpty else { continue }
         let cyrillic = heard.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
         let pattern = "(?<![\\p{L}\\p{N}])" + parts.joined(separator: "[\\s-]+") + (cyrillic ? ends : "") + "(?![\\p{L}\\p{N}])"
-        guard let rx = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+        let known = compiled.object(forKey: pattern as NSString)   // 700 pairs took 0.1 s to compile, once for every subtitle
+        guard let rx = known ?? (try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)) else { continue }
+        if known == nil { compiled.setObject(rx, forKey: pattern as NSString) }
         for m in rx.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
             guard let r = Range(m.range, in: s) else { continue }
             var w = written
-            if s[r].first?.isUppercase == true, w.first?.isLowercase == true {
+            if s[r].first?.isUppercase == true, w.allSatisfy({ !$0.isUppercase && !".@/".contains($0) }), w.first?.isLowercase == true {   // never «IPhone», «ICloud»
                 let before = s[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
                 if before.isEmpty || ".?!…".contains(before.last!) { w = w.prefix(1).uppercased() + w.dropFirst() }
             }

@@ -428,6 +428,10 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
         var a = unixAddress(path)
         let bound = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
         var st = stat()
+        // Inherited by every accepted socket: on one whose other end is already gone it can no longer be set, and the answer
+        // would end the app with SIGPIPE.
+        var quiet: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
         guard bound, chmod(path, 0o600) == 0, listen(fd, 4) == 0, lstat(path, &st) == 0 else { close(fd); fd = -1; unlink(path); return }
         inode = st.st_ino
         let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
@@ -581,7 +585,7 @@ private func kickstartAfterExit() -> Bool {
     if isJob {
         let old = others()
         old.forEach { $0.terminate() }
-        if !wait(5, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
+        if !wait(130, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
     } else if loginService.status == .enabled, kickstartAfterExit() {
         exit(0)
     }
@@ -591,12 +595,12 @@ private func kickstartAfterExit() -> Bool {
 // it to end, as a silent update does.
 @MainActor private func quitForLogin(_ leftAs: String) {
     guard !others().isEmpty else { return }
-    if appState()?["recording"] as? Bool == true {
-        print("Waiting for the dictation to end…")
-        guard wait(600, { appState()?["recording"] as? Bool != true }) else { fail("STT is still recording; Open at Login left \(leftAs).") }
+    if appState()?["busy"] as? Bool != false {   // no answer counts as busy too
+        print("Waiting for STT to finish…")
+        guard wait(600, { appState()?["busy"] as? Bool == false }) else { fail("STT is still busy; Open at Login left \(leftAs).") }
     }
     others().forEach { $0.terminate() }
-    guard wait(10, { others().isEmpty }) else { fail("STT did not quit; Open at Login left \(leftAs).") }
+    guard wait(130, { others().isEmpty }) else { fail("STT did not quit; Open at Login left \(leftAs).") }
 }
 
 // Runs the main run loop until `done` or the time is up; true when done.
@@ -660,12 +664,13 @@ func keepWord(_ k: Keep) -> String {
     case "start":
         guard tail.isEmpty else { fail(usage) }
         if others().isEmpty && !(loginService.status == .enabled && kickstartJob()) { openApp() }
-        guard wait(10, { !others().isEmpty }) else { fail("STT did not start.") }
+        guard wait(20, { !others().isEmpty && appState() != nil }) else { fail("STT did not start.") }   // it answers commands from then on
         print("running: yes"); exit(0)
     case "stop":
         guard tail.isEmpty else { fail(usage) }
         others().forEach { $0.terminate() }
-        if !wait(5, { others().isEmpty }) { others().forEach { $0.forceTerminate() } }
+        // A dictation whose text is being made is finished and pasted first (applicationShouldTerminate, two minutes at most).
+        if !wait(130, { others().isEmpty }) { others().forEach { $0.forceTerminate() } }
         guard wait(5, { others().isEmpty }) else { fail("STT did not quit.") }
         print("running: no"); exit(0)
     case "update":

@@ -2,6 +2,7 @@
 # Ambo's connection (mac/ambo.swift) on the real app, engine and models, with no microphone and nothing on the screen: a
 # stand-in for Ambo, signed as Ambo's test copy, sends a recording as a phone would (SPEED times faster than speech), and
 # the answer must be the text, whole, with its marks. Also: a stranger is refused, sound sent twice and a gap change nothing.
+#   QUIT="$PWD/STT Test.app/Contents/MacOS/STT" tests/ambo …   quits it before the answer.
 #   TEST=1 ./build && SIGN_ID="Developer ID Application: …" tests/ambo RECORDING.m4a [SPEED]
 set -e
 cd "${0:A:h}/.."
@@ -38,6 +39,10 @@ var i = 0
 while i < all.count { sound(i, i + step); if i == 80000 { sound(i - 16000, i + step) }; i += step; usleep(UInt32(0.5e6 / speed)) }
 sound(all.count - 100, all.count)
 let t = Date(); say(["do": "end", "id": "T", "count": all.count])
+// QUIT=the test copy's binary: it is told to quit while the text is being made, and the text must still come.
+if let q = ProcessInfo.processInfo.environment["QUIT"] {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: q); p.arguments = ["stop"]; p.standardOutput = FileHandle.nullDevice; try! p.run(); print("· told to quit")
+}
 while let d = hear() {
     if d["is"] as? String == "text" {
         print(String(format: "%.0f s of speech, answer %.2f s after its end", Double(all.count) / 16000, Date().timeIntervalSince(t)))

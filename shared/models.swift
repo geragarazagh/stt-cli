@@ -106,6 +106,7 @@ func readMedia(_ url: URL) throws -> [Float] {
         samples.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size, destination: $0.baseAddress! + start * MemoryLayout<Float>.size) }
     }
     if reader.status == .failed { throw reader.error ?? Failure.noSound }
+    for i in samples.indices where !samples[i].isFinite { samples[i] = 0 }   // one broken sample makes the engine refuse it all
     return samples
 }
 

@@ -21,8 +21,9 @@ import Security
 @MainActor final class Store {
     static let shared = Store()
 
-    // historyKeep since history (brief C): how much history a person keeps is about the person, like the language.
-    static let synced: Set<String> = ["language", "words", "replacements", "dictionaryChanged", "subtitles", "historyKeep"]
+    // Not historyKeep (0.7-0.14 synced it): the history stays on each Mac, and a shorter period chosen on one erased the
+    // recordings of the others without a question.
+    static let synced: Set<String> = ["language", "words", "replacements", "dictionaryChanged", "subtitles"]
 
     // Posted on the main thread after values came from iCloud; userInfo["keys"]: [String].
     static let changedFromCloud = Notification.Name("STTStoreChangedFromCloud")
