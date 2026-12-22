@@ -23,6 +23,8 @@ final class VadSession { func run(_ p: [Float], options: VadOptions) throws -> (
         while j < p.count, zero < 4800, j - from < 480000 { zero = p[j] == 0 ? zero + 1 : 0; j += 1 }
         let end = j - zero; out.append(VSeg(startSample: Int64(max(Int(out.last?.endSample ?? 0), from - 1920)), endSample: Int64(min(p.count, end + 1920)))); i = j }
     return (out, 0) } }
+typealias Transcript = Run
+enum TranscribeError: Error { case outputTruncated(message: String, partial: Transcript?), outputRepetition(message: String, partial: Transcript?) }
 struct WhisperRunOptions { var initialPrompt: String? = nil, temperature: Float? = nil, temperatureInc: Float? = nil, seed: Int? = nil }
 enum RunExtension { case whisper(WhisperRunOptions) }
 struct RunOptions { var timestamps = TimestampKind.auto; var language: String?; var family: RunExtension? = nil }

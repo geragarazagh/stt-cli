@@ -70,7 +70,9 @@ final class Engine: @unchecked Sendable {
         guard let code else { return "" }
         let example = punctuationExamples[code] ?? ""
         // «<|…|>» is the model's own control mark: in the prompt it ends every recognition.
-        let words = ownWords.filter { !$0.contains("<|") } + (nameLanguages.contains(code) ? builtIn : [])
+        // One of a third of the room is left out alone: it stood first and kept every word after it out with it.
+        let words = (ownWords.filter { !$0.contains("<|") } + (nameLanguages.contains(code) ? builtIn : []))
+            .filter { $0.utf8.count <= promptTokens / 3 || tokens($0) <= promptTokens / 3 }
         let tail = String(text.suffix(200))
         let room = promptTokens - min(tokens(tail), contextTokens)
         func head(_ n: Int) -> String { (n > 0 ? words.prefix(n).joined(separator: ", ") + ". " : "") + example }
@@ -86,6 +88,8 @@ final class Engine: @unchecked Sendable {
         }
         return context.isEmpty ? fixed : fixed + " " + context
     }
+
+    var loaded: Bool { session != nil }
 
     func load(path: String, vadPath: String? = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) throws {
         session = nil; model = nil; aheads = [:]
@@ -125,16 +129,25 @@ final class Engine: @unchecked Sendable {
         var words: [TimedWord] = []   // with their times in the original sound, from a model that gives them (Parakeet)
     }
 
+    // A piece the model could not end (it ran out of room or began to repeat itself) comes back as an error with what was
+    // read up to there. That is the piece's text, and the reruns below judge it as any other: one such piece of thirty
+    // seconds would otherwise throw a dictation of ten minutes away.
+    private func whole(_ session: Session, _ piece: [Float], options: RunOptions) throws -> Transcript {
+        do { return try session.run(piece, options: options) }
+        catch TranscribeError.outputTruncated(_, let partial?) { return partial }
+        catch TranscribeError.outputRepetition(_, let partial?) { return partial }
+    }
+
     private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
         guard let session else { throw Failure.noModel }
         for (i, (piece, map)) in all.enumerated() {
             if let shouldGoOn, !shouldGoOn(Double(i) / Double(all.count)) { throw Failure.stopped }
             // People mostly stay in one language, so the last one is tried first and a second run happens only on a change.
             let hint = prompt(forced ?? language, after: p.text)
-            var run = try session.run(piece, options: options(forced ?? language, after: p.text))
+            var run = try whole(session, piece, options: options(forced ?? language, after: p.text))
             if isWhisper, forced == nil, p.count == 0, run.language != language {
                 language = run.language
-                if prompt(language, after: p.text) != hint { run = try session.run(piece, options: options(language, after: p.text)) }
+                if prompt(language, after: p.text) != hint { run = try whole(session, piece, options: options(language, after: p.text)) }
             }
             // Whisper Turbo sometimes stops after a few words: «Vielen Dank.» or «Grazie.» for fifteen seconds of a speech,
             // or loops one phrase. Measured on 320 parliament speeches in eight languages (VoxPopuli): 20 pieces. The same
@@ -150,8 +163,9 @@ final class Engine: @unchecked Sendable {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
                     temperature: t, temperatureInc: 0, seed: t == nil ? nil : 1))) }
                 for o in [tier(nil), tier(0.2), tier(0.4)] {
-                    let again = try session.run(piece, options: o)
+                    let again = try whole(session, piece, options: o)
                     let broken = garbled(run.text, language: said), clean = !looped(again.text) && !garbled(again.text, language: said)
+                        && !again.text.trimmingCharacters(in: .whitespaces).isEmpty   // nothing at all reads as clean, and took the piece with it
                     if clean, broken || looped(run.text) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { run = again }
                     if !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
@@ -188,7 +202,11 @@ final class Engine: @unchecked Sendable {
 
     private func finished(_ p: Progress) -> (text: String, cues: [Cue]) {
         let (text, spoken, timed) = (p.text, p.spoken, p.timed)
-        let cues = timed.map { Cue(start: $0.start, end: max($0.end, $0.start + 0.5), text: printable(replace(clean($0.text, language: spoken), pairs))) }
+        let cues = timed.indices.map { i -> Cue in
+            let t = timed[i], next = i + 1 < timed.count ? timed[i + 1].start : .infinity
+            // Half a second at least, but not over the next one: two cues at once are drawn on top of each other.
+            return Cue(start: t.start, end: max(t.end, min(t.start + 0.5, max(next, t.end))), text: printable(replace(clean(t.text, language: spoken), pairs)))
+        }
             .filter { !$0.text.isEmpty }
         // A model without word times still gives its phrases': the silence between two of them is all marks.swift asks for.
         words = !p.words.isEmpty ? p.words : cues.flatMap { c in
@@ -411,7 +429,9 @@ func clean(_ text: String, language: String? = nil) -> String {
             }
         }
     }
-    for (a, b) in [("  +", " "), (" ([,.?!…])(?![\\p{L}\\p{N}])", "$1"), (",([,.?!…])", "$1"), ("^(?:[ ,…]|\\.(?![\\p{L}\\p{N}]))+", ""), (" +$", "")] {
+    // French writes a space before ? and !.
+    let marks = language == "fr" ? ",.…" : ",.?!…"
+    for (a, b) in [("  +", " "), (" ([\(marks)])(?![\\p{L}\\p{N}])", "$1"), (",([,.?!…])", "$1"), ("^(?:[ ,…]|\\.(?![\\p{L}\\p{N}]))+", ""), (" +$", "")] {
         s = s.replacingOccurrences(of: a, with: b, options: .regularExpression)
     }
     return s
