@@ -94,12 +94,20 @@ import Security
                 continue
             }
             let met = d.stringArray(forKey: metKey) ?? []
-            if !met.contains(key) {
+            // Another Mac's record, not the one this Mac wrote itself before the first download (its time is this Mac's own):
+            // that one alone counted as met, and at the next launch the whole dictionary was overwritten all the same.
+            if !met.contains(key), times[key] != t {
                 d.set(met + [key], forKey: metKey)
-                if let mine, mine > t, let theirs = record["v"], Store.valid(theirs, key), let here = d.object(forKey: key),
-                   let both = Store.joined(here, onto: theirs, key), Store.valid(both, key) {
+                // Whichever was edited later: the other Mac's edit of five minutes ago says nothing of a word added here.
+                if let mine, let theirs = record["v"], Store.valid(theirs, key), let here = d.object(forKey: key),
+                   let both = Store.joined(here, onto: theirs, key, newer: mine > t), !Store.same(both, theirs), Store.valid(both, key) {
                     set(both, key)
                     taken.append(key)
+                    continue
+                }
+                if let mine, mine > t, ["words", "replacements"].contains(key), let theirs = record["v"], Store.valid(theirs, key) {
+                    // Nothing of its own to add: theirs is taken, though this Mac's list was touched later.
+                    d.set(theirs, forKey: key); setTime(t, key); taken.append(key)
                     continue
                 }
             }
@@ -126,8 +134,8 @@ import Security
     }
 
     // What a person changed on a Mac that knew only the built-in lists, put onto the dictionary their other Macs have: a new
-    // word goes last, a pair written otherwise here is changed. nil: not a list, or nothing to add.
-    static func joined(_ here: Any, onto theirs: Any, _ key: String) -> Any? {
+    // word goes last, a pair written otherwise here is changed if this Mac's edit is the newer. nil: not a list.
+    static func joined(_ here: Any, onto theirs: Any, _ key: String, newer: Bool = true) -> Any? {
         switch key {
         case "words":
             guard let here = here as? [String], let theirs = theirs as? [String] else { return nil }
@@ -137,7 +145,7 @@ import Security
             guard let here = here as? [[String]], var all = theirs as? [[String]] else { return nil }
             let builtIn = Set(presetPairs.map { [$0.heard, $0.written] })
             for p in here where p.count == 2 && !builtIn.contains(p) {
-                if let i = all.firstIndex(where: { $0.first?.lowercased() == p[0].lowercased() }) { all[i] = p } else { all.append(p) }
+                if let i = all.firstIndex(where: { $0.first?.lowercased() == p[0].lowercased() }) { if newer { all[i] = p } } else { all.append(p) }
             }
             return all
         default: return nil
