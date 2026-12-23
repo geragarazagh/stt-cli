@@ -215,19 +215,26 @@ enum KeepMenu {
     func settle(_ copy: Unfinished?, _ samples: [Float], kept: Recording?) { if kept != nil || !keeps(samples) { copy?.discard() } }
     private func keeps(_ samples: [Float]) -> Bool { History.keepsCancelled(samples: samples.count, keep: keep) }
 
-    func edit(_ r: Recording, text: String) {
-        guard r.text != text else { return }
-        r.text = text; r.edited = Date(); save()
+    // Each answers whether it is written: a store that takes nothing has already put everything back (save).
+    @discardableResult func edit(_ r: Recording, text: String) -> Bool {
+        guard r.text != text else { return true }
+        r.text = text; r.edited = Date(); return save()
+    }
+
+    // Read again, by `model`. Its period goes on counting from when the person last had it in hand, a recovery included: not
+    // from the reading.
+    @discardableResult func reread(_ r: Recording, text: String?, model: String?) -> Bool {
+        r.text = text; r.model = model; return save()
     }
 
     // To Recently Deleted: nothing is lost yet, so nothing is asked (Voice Memos asks nothing either).
-    func delete(_ rs: [Recording]) {
+    @discardableResult func delete(_ rs: [Recording]) -> Bool {
         let now = Date()
         for r in rs { r.removed = now }
-        save()
+        return save()
     }
 
-    func recover(_ rs: [Recording]) {
+    @discardableResult func recover(_ rs: [Recording]) -> Bool {
         for r in rs { r.removed = nil; r.edited = Date() }   // its time in the list starts again (since), or the next purge would erase it
         return save()
     }
