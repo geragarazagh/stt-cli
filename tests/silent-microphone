@@ -25,6 +25,17 @@ listen("no sound comes at all", { _ in nil }, 3, .nothing)
 listen("not judged before 3 s", { _ in -200 }, 2.5, .waiting)
 listen("a device that begins after 2 s", { $0 < 2 ? nil : -60 }, 3, .heard)
 listen("zeros for 2 s, then a voice", { $0 < 2 ? -200 : -30 }, 3, .heard)
+func still(_ name: String, _ parts: [(Double, Float)], begin: Double? = nil, _ want: Double) {
+    var w = SilenceWatch(), all: [Float] = []
+    for (seconds, db) in parts { for i in 0..<Int(seconds * 16000) { all.append((i % 2 == 0 ? 1 : -1) * powf(10, db / 20)) } }
+    if let begin { w.begin(at: Int(begin * 16000)) }
+    let got = w.still(all)
+    if abs(got - want) < 0.2 { print("ok    \(name)") } else { print("FAIL  \(name): \(got)"); fails += 1 }
+}
+still("a pause of a minute in a quiet room", [(5, -30), (60, -65)], 0)
+still("a headset muted after a voice", [(5, -30), (25, -120)], 25)
+still("and unmuted", [(5, -30), (25, -120), (1, -40)], 0)
+still("a microphone opened anew after a gap", [(5, -30), (40, -200), (1, -200)], begin: 45, 1)
 listen("a voice, then silence for good", { $0 < 1 ? -30 : -200 }, 20, .heard)
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 SWIFT

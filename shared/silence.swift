@@ -8,12 +8,33 @@ import Foundation
 enum Listening { case waiting, heard, nothing }
 
 // Told from the loudest tenth of a second so far. One tenth above the floor and the microphone lives, for good; nothing
-// after `patience` seconds (some devices need a second or two to begin) and it is dead.
+// after `patience` seconds (some devices need a second or two to begin) and it is dead. One that lived and went still later
+// (the mute button of a headset, the lid shut) is told by `still`: a person's pause has the microphone's own noise in it.
 struct SilenceWatch {
     static let floor: Float = -85        // dBFS, a tenth's mean power
     static let patience = 3.0            // seconds
     private(set) var state = Listening.waiting
     private var read = 0                 // samples looked at, in whole tenths
+    static let gone = 20.0               // seconds with nothing at all: longer than any device takes to settle
+    private var loud = 0, seen = 0       // the end of the last tenth above the floor, and of the tenths looked at for it
+
+    // Seconds since the microphone last gave anything.
+    mutating func still(_ samples: [Float]) -> Double {
+        let tenth = 1600
+        while seen + tenth <= samples.count {
+            if Self.above(samples, seen, tenth) { loud = seen + tenth }
+            seen += tenth
+        }
+        return Double(samples.count - loud) / 16000
+    }
+    // The microphone was opened anew: what came before is not its silence.
+    mutating func begin(at n: Int) { loud = n; seen = n }
+
+    private static func above(_ samples: [Float], _ from: Int, _ count: Int) -> Bool {
+        var sum: Float = 0
+        for x in samples[from..<(from + count)] { sum += x * x }
+        return 10 * log10(max(sum / Float(count), 1e-12)) > floor
+    }
 
     // All the samples so far (16 kHz), and the seconds since the recording began: they differ when no sound comes at all.
     mutating func look(_ samples: [Float], seconds: Double) -> Listening {
@@ -23,7 +44,7 @@ struct SilenceWatch {
             var sum: Float = 0
             for x in samples[read..<(read + tenth)] { sum += x * x }
             read += tenth
-            if 10 * log10(max(sum / Float(tenth), 1e-12)) > SilenceWatch.floor { state = .heard; return state }
+            if Self.above(samples, read - tenth, tenth) { state = .heard; return state }
         }
         if seconds >= SilenceWatch.patience { state = .nothing }
         return state

@@ -138,6 +138,7 @@ final class Recorder {
         lock.lock()
         let due = Int((ProcessInfo.processInfo.systemUptime - startedUp) * 16000)
         if samples.count < due { samples += [Float](repeating: 0, count: due - samples.count) }
+        silence.begin(at: samples.count)
         lock.unlock()
         do { try open(); lostSince = nil } catch {
             // Every quarter of a second, and the person goes on speaking to nothing: said once, a device that only settles
@@ -236,6 +237,23 @@ final class Recorder {
             for x in samples[(i * n)..<((i + 1) * n)] { sum += x * x }
             return max(0, min(1, (10 * log10(max(sum / Float(n), 1e-10)) + 55) / 50))
         }
+    }
+
+    // Whether somebody spoke in the last seconds: speech rises and falls by far more than 15 dB, a room's own noise does not.
+    func spoken(inLast seconds: Int) -> Bool {
+        lock.lock(); let end = samples.count / 800; lock.unlock()
+        let bars = levels(from: max(0, end - seconds * 20))
+        return (bars.max() ?? 0) - (bars.min() ?? 0) > 0.3
+    }
+
+    var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(samples.count) / 16000 }
+
+    // For how long the microphone has given nothing, not even its own noise. In a call it may (listening); while it is away
+    // that is said already (onLost).
+    func still() -> Double {
+        guard other == nil, engine != nil else { return 0 }
+        lock.lock(); defer { lock.unlock() }
+        return silence.still(samples)
     }
 
     var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
@@ -1068,7 +1086,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         do {
             try recorder.start()
             recording = true
-            pressedAt = at; startedAt = Date()
+            pressedAt = at; startedAt = Date(); microphoneStill = false
             silenceTimer?.invalidate()
             silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
@@ -1094,12 +1112,20 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
-    var silenceTimer: Timer?, startedAt = Date()
+    var silenceTimer: Timer?, startedAt = Date(), microphoneStill = false
     private func checkMicrophone() {
         guard recording else { silenceTimer?.invalidate(); return }
         switch recorder.listening() {
         case .waiting: break
-        case .heard: silenceTimer?.invalidate()
+        case .heard:
+            // It lived and has given nothing since: the person speaks to a muted headset.
+            let still = recorder.still()
+            if still >= SilenceWatch.gone, !microphoneStill {
+                microphoneStill = true
+                mute.off()   // or the sound would not be heard
+                NSSound.beep()
+                report("No sound from “\(Recorder.microphoneName())”", "nothing has come for \(Int(SilenceWatch.gone)) seconds; STT goes on listening")
+            } else if still < 1 { microphoneStill = false }
         case .nothing:
             silenceTimer?.invalidate()
             let name = Recorder.microphoneName()   // before the stop, while it is the one in use
