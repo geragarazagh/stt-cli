@@ -229,6 +229,24 @@ enum KeepMenu {
 
     func recover(_ rs: [Recording]) {
         for r in rs { r.removed = nil; r.edited = Date() }   // its time in the list starts again (since), or the next purge would erase it
+        return save()
+    }
+
+    // At launch: a sound whose row a crash kept from being written, or whose row went and it did not, lay in the folder where
+    // nothing showed or erased it. It goes to Recently Deleted, where it can be heard, taken back, and is erased in its time;
+    // not erased here, since a history lost or put back from a backup would have its sound erased with it.
+    func takeStrays() {
+        guard keep != .never, let ctx = context, let rows = try? ctx.fetch(NSFetchRequest<Recording>(entityName: "Recording")) else { return }
+        let known = Set(rows.compactMap(\.audio)), hourAgo = Date().addingTimeInterval(-3600)
+        let files = (try? FileManager.default.contentsOfDirectory(at: historyFolder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        for u in files where u.pathExtension == "m4a" && !known.contains(u.lastPathComponent) {
+            guard let id = UUID(uuidString: u.deletingPathExtension().lastPathComponent),
+                  let made = (try? u.resourceValues(forKeys: [.creationDateKey]))?.creationDate, made < hourAgo,   // not one being written now
+                  let f = try? AVAudioFile(forReading: u), f.length > 0 else { continue }
+            let r = Recording(context: ctx)
+            r.id = id; r.created = made; r.removed = Date(); r.audio = u.lastPathComponent
+            r.duration = Double(f.length) / f.processingFormat.sampleRate
+        }
         save()
     }
 

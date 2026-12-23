@@ -76,6 +76,13 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     // What an earlier run left: each file's sound and when it was last written. The caller removes a file once it is kept.
     static func left() -> [(url: URL, samples: [Float], at: Date)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: unfinishedFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        // A call's whole recording that a crash caught before it took its place (replace): the microphone's copy is still there.
+        for u in files where u.pathExtension == "new" {
+            let fd = open(u.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { unlink(u.path) }
+            close(fd)
+        }
         return files.filter { $0.pathExtension == "pcm" }.compactMap { u in
             let fd = open(u.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { return nil }

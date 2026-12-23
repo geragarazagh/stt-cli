@@ -589,6 +589,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // And every hour: the period runs out for one who does not dictate too.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { History.shared.purge() } }.tolerance = 600
         History.shared.purge()   // what the keep setting no longer allows
+        History.shared.takeStrays()
         toRescue = History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         if !toRescue.isEmpty {
             report("\(toRescue.count == 1 ? "A dictation was" : "\(toRescue.count) dictations were") cut off when STT last ended",
