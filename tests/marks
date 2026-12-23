@@ -27,6 +27,15 @@ t("потом заодно просто подключим", "потом про�
 t("Давай так. Yeah. Вот тут надо подумать", "Давай так Вот тут надо подумать", "Давай так. Yeah. {–} Вот тут надо подумать")
 t("Надо подумать. Подписывайтесь на канал! Дальше", "Надо подумать Дальше", "Надо подумать. Подписывайтесь на канал! {–} Дальше")
 t("из другого места", "в другого места", "из другого места")
+// Files added while speaking: words begin at 0.3, 0.6, 0.9…
+@MainActor func f(_ added: [Double], _ want: String) {
+    let w = ["вот", "эта", "картинка", "тут"].enumerated().map { TimedWord(start: 0.3 * Double($0 + 1) + ($0 == 3 ? 5 : 0), end: 0.3 * Double($0 + 1) + 0.25 + ($0 == 3 ? 5 : 0), text: $1) }
+    let got = marked("Вот эта картинка, тут.", second: w, added: added, known: spelled)
+    print(got == want ? "ok    \(want)" : "FAIL  \(got)\n      wanted \(want)"); if got != want { fails += 1 }
+}
+f([0.1], "[+1] Вот эта картинка,\n[0:06] тут.")
+f([0.7, 0.7], "Вот эта [+1] [+2] картинка,\n[0:06] тут.")
+f([3, 9], "Вот эта картинка, [+1]\n[0:06] тут. [+2]")
 exit(fails == 0 ? 0 : 1)
 S
 swiftc -swift-version 6 -o "$tmp/t" shared/marks.swift "$tmp/s.swift" "$tmp/main.swift" && "$tmp/t"

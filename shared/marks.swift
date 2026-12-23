@@ -1,10 +1,11 @@
-// A dictation made for a language model to read (Ambo): the same text, with what plain text loses. Three marks only:
+// A dictation made for a language model to read (Ambo): the same text, with what plain text loses. Three marks of speech:
 //   [1:47]   at the start of a line: the person was silent for a while before it, and went on at this second
 //   {голос}  the second model heard this where the first wrote something else in sense, or nothing at all
 // Whisper gives neither: its word times are unsupported in transcribe.cpp and it names no doubt (measured 2026-12-22).
 // Parakeet gives word times and reads a dictation in a tenth of Whisper's time, so it serves for both: its times place the
 // pauses, and where the two differ in sense is where a word may be wrong. Whisper's text is never changed.
 //   {–}      the second model heard nothing where this word (or the few before the mark) stands
+// And one that Ambo asks for and names itself: [+1], where the first file added while the person spoke was added.
 //
 // Most differences are of spelling, not of hearing, and are left out: hyphens, ё, case, an ending, a name Whisper wrote in
 // Latin letters (it has the dictionary in its prompt, Parakeet has none). Of a day of real dictations (54 marks, 2026-12-23)
@@ -20,8 +21,8 @@ struct TimedWord { let start: Double, end: Double, text: String }
 let markedPause = 1.5
 
 /// `doubts`: `second` is another model's reading; otherwise the same one's, and only its times are used. `written` puts a
-/// name heard into the person's own spelling (the dictionary's replacements).
-func marked(_ text: String, second: [TimedWord], doubts: Bool = true, known: (String) -> Bool? = { _ in nil }, written: (String) -> String = { $0 }) -> String {
+/// name heard into the person's own spelling (the dictionary's replacements). `added`: the seconds at which files came.
+func marked(_ text: String, second: [TimedWord], doubts: Bool = true, added: [Double] = [], known: (String) -> Bool? = { _ in nil }, written: (String) -> String = { $0 }) -> String {
     // Compared by bare words, a hyphenated one in its parts («какой-то» and «какой то» are the same speech).
     struct Part { let bare: String, word: Int }
     func parts(_ words: [String]) -> [Part] {
@@ -81,6 +82,11 @@ func marked(_ text: String, second: [TimedWord], doubts: Bool = true, known: (St
     var lines: [Int: Double] = [:]
     for k in second.indices.dropFirst() where second[k].start - second[k - 1].end >= markedPause {
         if let w = firstOf[k], w > 0, w < words.count, lines[w] == nil { lines[w] = second[k].start }
+    }
+    // Before the first word begun after it: the one being said when the file came was begun without it.
+    for (n, at) in added.enumerated() {
+        let w = second.indices.first { second[$0].start >= at && firstOf[$0] != nil }.flatMap { firstOf[$0] } ?? words.count
+        if w > 0 { after[w - 1, default: []].append("[+\(n + 1)]") } else { before[0, default: []].append("[+\(n + 1)]") }
     }
     guard !lines.isEmpty || !before.isEmpty || !after.isEmpty else { return text }
     var out = ""

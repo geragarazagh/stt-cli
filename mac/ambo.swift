@@ -13,7 +13,8 @@
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
 // Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
-//             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…"}  {"do":"drop","id":"…"}
+//             {"do":"added","at":12.3}: a file was added to the message at this second; `marked` has [+1] there, [+2] for the next
+//             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…","added":[12.3]}  {"do":"drop","id":"…"}
 // STT > Ambo  {"is":"ready","model":true}  {"is":"recording","seconds":0.1}  {"is":"reading"}  {"is":"cancelled"}
 //             {"is":"level","level":0.4,"at":12,"levels":[0.3,0.4]}: how loud each 50 ms was, from number 12 on
 //             {"is":"cancelled","elsewhere":true}: ended by the key in another app, the text is pasted there
@@ -55,6 +56,8 @@ private final class Coming {
     private var buffer = Data()
     private var coming: [String: Coming] = [:]
     private(set) var takes = false
+    /// When files were added to the message during the recording shown there, in seconds of it.
+    fileprivate(set) var added: [Double] = []
     unowned let app: App
     var closed: () -> Void = {}
 
@@ -134,6 +137,7 @@ private final class Coming {
             if takes, app.recording, app.link == nil { app.follow(into: self) }
         case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
         case "stop": if app.recording, app.link === self { app.finish() }
+        case "added": if app.recording, app.link === self, added.count < 1000, let at = d["at"] as? Double { added.append(at) }
         case "cancel": if app.recording, app.link === self { app.cancel() }
         case "sound":
             guard !id.isEmpty, id.count <= 64, let from = d["from"] as? Int, let data = (d["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
@@ -153,7 +157,7 @@ private final class Coming {
             guard let c = coming[id], c.samples.count >= count else { say(["is": "more", "id": id, "from": coming[id]?.samples.count ?? 0]); return }
             coming[id] = nil
             say(["is": "reading", "id": id])
-            app.transcribe(c.samples, recording: c.number, for: self, id: id)
+            app.transcribe(c.samples, recording: c.number, for: self, id: id, added: (d["added"] as? [Double] ?? []).prefix(1000).map { $0 })
         case "drop":
             if let c = coming.removeValue(forKey: id) { app.forget(c.number) }
         default: break   // from a newer Ambo
@@ -224,6 +228,7 @@ extension App {
     // Ambo shows the recording: that it runs, since when, and how loud every 50 ms of it was. `level` alone is what an
     // older Ambo reads.
     func tellRecording(_ l: AmboLink) {
+        l.added = []   // Ambo forgets its files at `recording` too: the numbers agree
         l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt)])
         amboTimer?.invalidate()
         var said = 0
@@ -309,8 +314,9 @@ extension App {
 
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
-    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, saved: Unfinished? = nil, waiters: [(String) -> Void] = []) {
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, added: [Double] = [], saved: Unfinished? = nil, waiters: [(String) -> Void] = []) {
         readingBegan()
+        let files = id == nil ? l.added : added
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
@@ -330,7 +336,7 @@ extension App {
             } else {
                 if id == nil { copyOut(text) }   // said at this Mac; what a phone said stays off its clipboard
                 d["is"] = "text"; d["text"] = text
-                d["marked"] = marked(text, second: words, doubts: two, known: spelled) { replace($0, pairs) }
+                d["marked"] = marked(text, second: words, doubts: two, added: files, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
                 if text.isEmpty, pcm.count >= 5 * 16000 { noSpeech(pcm, m, language) }
                 History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
