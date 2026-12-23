@@ -37,6 +37,30 @@ let promptTokens = 220, contextTokens = 40   // 3 under the limit for the leadin
 // Everything the native library touches runs on one serial queue: a session is single-threaded.
 final class Engine: @unchecked Sendable {
     let queue = DispatchQueue(label: "engine", qos: .userInitiated)
+
+    // A dictation does not wait for the end of a file: `dictation` puts its work in line as any other, and a file being read
+    // lets through between two of its pieces (letDictationsThrough) what has come meanwhile, in its order. An hour's film held
+    // every dictation until its last piece, and by then another app was in front (2026-12-23).
+    private let lock = NSLock()
+    private var waiting: [() -> Void] = [], ending = false
+    func dictation(_ work: @escaping () -> Void) {
+        lock.lock(); waiting.append(work); lock.unlock()
+        queue.async { _ = self.next() }
+    }
+    private func next() -> Bool {
+        lock.lock(); let work = waiting.isEmpty ? nil : waiting.removeFirst(); lock.unlock()
+        work?()
+        return work != nil
+    }
+    /// On the engine's queue, between two pieces. The language heard last and the words are the file's own.
+    func letDictationsThrough() {
+        let was = (language, words)
+        while next() {}
+        (language, words) = was
+    }
+    /// The app is ending and waits no longer: what is being read stops at its next piece.
+    func giveUp() { lock.lock(); ending = true; lock.unlock() }
+    private var givenUp: Bool { lock.lock(); defer { lock.unlock() }; return ending }
     private var model: Model?
     private var session: Session?
     private var vadModel: Model?
@@ -141,6 +165,7 @@ final class Engine: @unchecked Sendable {
     private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
         guard let session else { throw Failure.noModel }
         for (i, (piece, map)) in all.enumerated() {
+            if givenUp { throw Failure.stopped }
             if let shouldGoOn, !shouldGoOn(Double(i) / Double(all.count)) { throw Failure.stopped }
             // People mostly stay in one language, so the last one is tried first and a second run happens only on a change.
             let hint = prompt(forced ?? language, after: p.text)
@@ -332,7 +357,18 @@ private extension Character {
     var isCyrillic: Bool { unicodeScalars.first.map { (0x0400...0x04FF).contains($0.value) } ?? false }
 }
 
-enum Failure: Error { case noModel, stopped, noSound }
+// In words wherever an error is shown: «noModel» was all an alert said of a model deleted under a dictation.
+enum Failure: LocalizedError, CustomStringConvertible {
+    case noModel, stopped, noSound
+    var description: String {
+        switch self {
+        case .noModel: return "No model is loaded."
+        case .stopped: return "Stopped before the end."
+        case .noSound: return "Can’t read sound from this file."
+        }
+    }
+    var errorDescription: String? { description }
+}
 
 // One subtitle: seconds from the start of the file, and its text.
 struct Cue { let start: Double, end: Double, text: String }
