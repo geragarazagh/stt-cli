@@ -41,8 +41,6 @@ struct SilenceWatch {
         guard state == .waiting else { return state }
         let tenth = 1600
         while read + tenth <= samples.count {
-            var sum: Float = 0
-            for x in samples[read..<(read + tenth)] { sum += x * x }
             read += tenth
             if Self.above(samples, read - tenth, tenth) { state = .heard; return state }
         }
