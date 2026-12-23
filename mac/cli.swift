@@ -313,8 +313,8 @@ private func isRunning() -> Bool {
 }
 
 @MainActor private func transcribeFromCommandLine(_ rest: [String]) -> Never {
-    let subtitles = rest.first == "--srt"
-    let paths = subtitles ? Array(rest.dropFirst()) : rest
+    let subtitles = rest.contains("--srt")   // before the files or after them
+    let paths = rest.filter { $0 != "--srt" }
     guard !paths.isEmpty else { fail("No file given.") }
     // Before the model is loaded: a mistyped command («stauts») is read as a file too.
     guard paths.contains(where: { FileManager.default.fileExists(atPath: $0) }) else {
