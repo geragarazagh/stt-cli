@@ -1037,7 +1037,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             return "ok Text changed."
         case "again" where args.count == 3:
             // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the
-            // record takes the text and the model, as the window's again() did.
+            // record takes the text and the model, as the window's again() does.
             guard let m = modelNamed( args[1]) else { return "No model «\(args[1])»." }
             let r = rs[0]
             let hand = r.edited   // when the person last had it in hand, a recovery included: its period counts from that

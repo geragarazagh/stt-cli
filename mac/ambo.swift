@@ -60,6 +60,7 @@ private final class Coming {
     fileprivate(set) var added: [Double] = []
     unowned let app: App
     var closed: () -> Void = {}
+    var isOpen: Bool { source != nil }
 
     init(fd: Int32, pid: pid_t, app: App) {
         self.fd = fd; self.pid = pid; self.app = app
@@ -194,17 +195,22 @@ extension App {
         l.closed = { [weak self, weak l] in
             guard let self, self.ambo === l else { return }
             self.ambo = nil
-            // Ambo quit, was updated or crashed under a dictation: the person goes on speaking. Ambo back within a minute shows it
-            // again (`takes`); ended by the key before that, the text is pasted. Then nobody is left to take it: kept in the
-            // history (Recently Deleted), or a microphone would stay open unseen. (Until 2026-12-23 it was cut at once.)
+            // Ambo quit, was updated or crashed under a dictation: the person goes on speaking. Ambo back shows it again
+            // (`takes`); ended by the key before that, the text is pasted.
             guard self.recording, self.link === l else { return }
             self.link = nil
-            let n = self.recordingNumber
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-                if self.recording, self.recordingNumber == n, self.link == nil { self.cancel() }
-            }
+            self.leftAlone(self.recordingNumber)
         }
         ambo = l
+    }
+
+    // Nobody shows this recording any more. After a minute in which nothing was said it is cancelled and kept in Recently
+    // Deleted, or a microphone would stay open unseen; while the person speaks it is theirs to end.
+    private func leftAlone(_ n: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            guard self.recording, self.recordingNumber == n, self.link == nil else { return }
+            if self.recorder.spoken(inLast: 60) { self.leftAlone(n) } else { self.cancel() }
+        }
     }
 
     /// Ambo's own button. nil: recording.
@@ -336,7 +342,9 @@ extension App {
                 readingEnded(nil)
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
-                if id == nil { copyOut(text) }   // said at this Mac; what a phone said stays off its clipboard
+                // Said at this Mac; what a phone said stays off its clipboard. Ambo gone meanwhile: the clipboard is the one
+                // place left where the person finds it at once, whatever Copy Text says.
+                if id == nil { copyOut(text, always: !l.isOpen) }
                 d["is"] = "text"; d["text"] = text
                 d["marked"] = marked(text, second: words, doubts: two, added: files, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
