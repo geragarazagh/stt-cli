@@ -1294,6 +1294,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // A password field is in front (macOS's Secure Input is on): the text is neither pasted nor left on the clipboard,
     // where any app could read it. The windowed STT said so in an alert; here it is the last problem.
     // Some apps hold Secure Input for a while after their password field (a terminal's Secure Keyboard Entry too).
+    // Copy Text for a text that is not pasted from here: Ambo puts it into its own field, and the rest is as in any app.
+    func copyOut(_ text: String) {
+        guard !text.isEmpty, isOn("copyText", true), !IsSecureEventInputEnabled() else { return }
+        restore = nil
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
     // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
     @discardableResult func deliver(_ text: String, secret: Bool) -> Bool {
         guard !text.isEmpty else { return false }

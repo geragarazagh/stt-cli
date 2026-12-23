@@ -9,6 +9,7 @@
 //   person: where it is ended is where the words go (entry.swift, finishByKey).
 // - Sound from the person's iPhone, which Ambo passes on as it comes (16 kHz mono, 16-bit), so a long dictation is mostly
 //   read by the time it ends.
+// Everything else STT does with a dictation (Copy Text, Mute, Pause Media, the cancel key, the history, Shortcuts) it does here too.
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
 // Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
@@ -283,6 +284,7 @@ extension App {
                 working -= 1; dictating -= 1
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
+                if id == nil { copyOut(text) }   // said at this Mac; what a phone said stays off its clipboard
                 d["is"] = "text"; d["text"] = text
                 d["marked"] = marked(text, second: words, doubts: two, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
