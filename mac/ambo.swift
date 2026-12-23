@@ -5,14 +5,17 @@
 // Two ways in, one result:
 // - The Mac's microphone. With Ambo in front and a chat's field ready (`takes`), STT's key starts a dictation that goes to
 //   Ambo instead of being pasted; Ambo's microphone button is the same start and stop. So both are one thing, and Ambo
-//   shows a recording whichever began it. In any other app the key gives plain text, as always.
+//   shows a recording whichever began it. In any other app the key gives plain text, as always. A recording follows the
+//   person: where it is ended is where the words go (entry.swift, finishByKey).
 // - Sound from the person's iPhone, which Ambo passes on as it comes (16 kHz mono, 16-bit), so a long dictation is mostly
 //   read by the time it ends.
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
 // Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
 //             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…"}  {"do":"drop","id":"…"}
-// STT > Ambo  {"is":"ready","model":true}  {"is":"recording"} {"is":"level","level":0.4}  {"is":"reading"}  {"is":"cancelled"}
+// STT > Ambo  {"is":"ready","model":true}  {"is":"recording","seconds":0.1}  {"is":"reading"}  {"is":"cancelled"}
+//             {"is":"level","level":0.4,"at":12,"levels":[0.3,0.4]}: how loud each 50 ms was, from number 12 on
+//             {"is":"cancelled","elsewhere":true}: ended by the key in another app, the text is pasted there
 //             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}
 //             {"is":"more","id":"…","from":n}: sound from sample n is wanted (a connection made anew, a gap)
 // `id` is only on what came from a phone.
@@ -122,7 +125,10 @@ private final class Coming {
     private func take(_ d: [String: Any]) {
         let id = d["id"] as? String ?? ""
         switch d["do"] as? String {
-        case "takes": takes = d["on"] as? Bool ?? false
+        case "takes":
+            takes = d["on"] as? Bool ?? false
+            // Begun in another app, and the person has come to Ambo: it shows there.
+            if takes, app.recording, app.link == nil { app.follow(into: self) }
         case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
         case "stop": if app.recording, app.link === self { app.finish() }
         case "cancel": if app.recording, app.link === self { app.cancel() }
@@ -153,6 +159,17 @@ private final class Coming {
 
     private static func samples(_ d: Data) -> [Float] {
         d.withUnsafeBytes { raw in (0..<raw.count / 2).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32768 } }
+    }
+}
+
+/// A word some dictionary of macOS has, in the three languages of the doubts so far; nil where macOS has none for it.
+/// A new checker's tag each time is not needed: nothing is learned or ignored.
+@MainActor func spelled(_ w: String) -> Bool? {
+    let c = NSSpellChecker.shared, latin = w.unicodeScalars.contains { $0.isASCII }
+    let have = c.availableLanguages, langs = (latin ? ["en"] : ["ru", "uk"]).filter { l in have.contains { $0.hasPrefix(l) } }
+    guard !langs.isEmpty else { return nil }
+    return langs.contains { l in
+        c.checkSpelling(of: w, startingAt: 0, language: have.first { $0.hasPrefix(l) }, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
     }
 }
 
@@ -260,7 +277,7 @@ extension App {
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
                 d["is"] = "text"; d["text"] = text
-                d["marked"] = marked(text, second: words, doubts: two) { replace($0, pairs) }
+                d["marked"] = marked(text, second: words, doubts: two, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
                 if text.isEmpty, pcm.count >= 5 * 16000 { noSpeech(pcm, m, language) }
                 History.shared.add(text: text, samples: pcm, model: model, language: language) { r in

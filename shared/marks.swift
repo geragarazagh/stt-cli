@@ -7,7 +7,9 @@
 //   {–}      the second model heard nothing where this word (or the few before the mark) stands
 //
 // Most differences are of spelling, not of hearing, and are left out: hyphens, ё, case, an ending, a name Whisper wrote in
-// Latin letters (it has the dictionary in its prompt, Parakeet has none).
+// Latin letters (it has the dictionary in its prompt, Parakeet has none). Of a day of real dictations (54 marks, 2026-12-23)
+// three quarters still told the model nothing («ну {но}», «чистовик {частовик}») and only broke the reading, so a mark
+// stays where the sense may turn on it: see `tells`.
 
 import Foundation
 
@@ -19,7 +21,7 @@ let markedPause = 1.5
 
 /// `doubts`: `second` is another model's reading; otherwise the same one's, and only its times are used. `written` puts a
 /// name heard into the person's own spelling (the dictionary's replacements).
-func marked(_ text: String, second: [TimedWord], doubts: Bool = true, written: (String) -> String = { $0 }) -> String {
+func marked(_ text: String, second: [TimedWord], doubts: Bool = true, known: (String) -> Bool? = { _ in nil }, written: (String) -> String = { $0 }) -> String {
     // Compared by bare words, a hyphenated one in its parts («какой-то» and «какой то» are the same speech).
     struct Part { let bare: String, word: Int }
     func parts(_ words: [String]) -> [Part] {
@@ -33,6 +35,8 @@ func marked(_ text: String, second: [TimedWord], doubts: Bool = true, written: (
     let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
     let a = parts(words), b = parts(second.map(\.text))
     guard !a.isEmpty, !b.isEmpty else { return text }
+
+    let cyrillic = words.filter { !$0.contains(where: \.isLatin) }.count * 2 > words.count
 
     // Which part of the first is which part of the second.
     var gone = Set<Int>(), new = Set<Int>()
@@ -56,10 +60,10 @@ func marked(_ text: String, second: [TimedWord], doubts: Bool = true, written: (
             // A word said twice running and written once is no other word.
             let near = [i0 > 0 ? a[i0 - 1].bare : "", i < a.count ? a[i].bare : ""]
             // Words the second model did not hear at all: Whisper fills a silence with a line out of films («Подписывайтесь!»).
-            if doubts, j == j0, i > i0, !mine.allSatisfy(little.contains), !mine.allSatisfy(near.contains) {
+            if doubts, j == j0, i > i0, !mine.allSatisfy(little.contains), !mine.allSatisfy(near.contains), invented(Array(mine), in: cyrillic, known) {
                 after[a[i - 1].word, default: []].append("{–}")
             }
-            if doubts, j > j0, !(mine.isEmpty && other.allSatisfy(near.contains)), differs(mine, other, latin: a[i0..<i].contains { words[$0.word].contains(where: \.isLatin) }) {
+            if doubts, j > j0, !(mine.isEmpty && other.allSatisfy(near.contains)), differs(mine, other, latin: a[i0..<i].contains { words[$0.word].contains(where: \.isLatin) }), tells(Array(mine), Array(other), known) {
                 var heard: [String] = [], last = -1
                 for k in j0..<j where b[k].word != last { last = b[k].word; heard.append(second[last].text.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))) }
                 // Braces and line breaks are the marks' own.
@@ -106,6 +110,22 @@ private func differs(_ mine: [String], _ other: [String], latin: Bool) -> Bool {
         if same >= 3, max(x.count, y.count) - same <= 2 { return false }
     }
     return true
+}
+
+/// Whether the other reading is worth the model's look. Not when it is a word no dictionary has where the first is whole
+/// («чистовик», «частовик»), not a short word for a short one («ну», «но»), not another form of the same («сказанного», «сказано»).
+private func tells(_ mine: [String], _ other: [String], _ known: (String) -> Bool?) -> Bool {
+    if mine.allSatisfy({ $0.count <= 3 }), other.allSatisfy({ $0.count <= 3 }) { return false }
+    if mine.count == 1, other.count == 1, zip(mine[0], other[0]).prefix(while: { $0 == $1 }).count >= 5 { return false }
+    func whole(_ w: String) -> Bool { w.count <= 3 || known(w) != false }
+    return !(!mine.isEmpty && mine.allSatisfy(whole) && !other.allSatisfy(whole))
+}
+
+/// Words only the first model has: its own invention is a phrase, or an English word in Russian speech («Yeah.»); a single
+/// word is one the second model missed.
+private func invented(_ mine: [String], in cyrillic: Bool, _ known: (String) -> Bool?) -> Bool {
+    if mine.filter({ !little.contains($0) }).count >= 2 { return true }
+    return cyrillic && mine.contains { $0.contains(where: \.isLatin) && known($0) == true }
 }
 
 private extension Character {

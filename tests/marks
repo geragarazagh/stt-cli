@@ -1,0 +1,32 @@
+#!/bin/bash
+# Which differences between the two readings are marked for the model (shared/marks.swift): real places from a day of
+# dictations (2026-12-23), each with what is to be left of it. macOS's own dictionaries stand behind `known`, as in the app.
+#   tests/marks
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+{ echo 'import AppKit'; sed -n '/^@MainActor func spelled/,/^}/p' mac/ambo.swift; cat shared/*.swift mac/*.swift | sed -n '/^func printable/,/^}/p'; } > "$tmp/s.swift"
+cat > "$tmp/main.swift" <<'S'
+import Foundation
+var fails = 0
+@MainActor func t(_ first: String, _ second: String, _ want: String) {
+    var at = 0.0
+    let w = second.split(separator: " ").map { x in at += 0.3; return TimedWord(start: at, end: at + 0.25, text: String(x)) }
+    let got = marked(first, second: w, known: spelled)
+    print(got == want ? "ok    \(want)" : "FAIL  \(got)\n      wanted \(want)"); if got != want { fails += 1 }
+}
+t("и Мавин паспорт", "и мамин паспорт", "и Мавин {мамин} паспорт")
+t("за коррекцию вот этого", "за цветокоррекцию от этого", "за коррекцию вот {цветокоррекцию от} этого")
+t("всё это убираются какие-либо выборы", "всё это дело убирается какие-либо выборы", "всё это убираются {дело убирается} какие-либо выборы")
+t("ширины долхоты всего", "ширины долготы всего", "ширины долхоты {долготы} всего")
+t("когда засыпаю ну вечером", "когда засыпаю но вечером", "когда засыпаю ну вечером")
+t("доделываем финальный чистовик", "доделываем финальный частовик", "доделываем финальный чистовик")
+t("повторение уже сказанного", "повторение уже сказано", "повторение уже сказанного")
+t("какие-то разглагольствования лишние", "какие-то разговольствования лишние", "какие-то разглагольствования лишние")
+t("потом заодно просто подключим", "потом просто подключим", "потом заодно просто подключим")
+t("Давай так. Yeah. Вот тут надо подумать", "Давай так Вот тут надо подумать", "Давай так. Yeah. {–} Вот тут надо подумать")
+t("Надо подумать. Подписывайтесь на канал! Дальше", "Надо подумать Дальше", "Надо подумать. Подписывайтесь на канал! {–} Дальше")
+t("из другого места", "в другого места", "из другого места")
+exit(fails == 0 ? 0 : 1)
+S
+swiftc -swift-version 6 -o "$tmp/t" shared/marks.swift "$tmp/s.swift" "$tmp/main.swift" && "$tmp/t"

@@ -191,6 +191,19 @@ final class Recorder {
         return max(0, min(1, (db + 55) / 50))
     }
 
+    // The same for every whole 50 ms of the recording from number `first` on: counted by the sound itself, so a late timer
+    // neither loses a bar of the wave nor says one twice.
+    func levels(from first: Int) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        let n = 800, end = samples.count / n
+        guard first < end else { return [] }
+        return (first..<end).map { i in
+            var sum: Float = 0
+            for x in samples[(i * n)..<((i + 1) * n)] { sum += x * x }
+            return max(0, min(1, (10 * log10(max(sum / Float(n), 1e-10)) + 55) / 50))
+        }
+    }
+
     var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
 
     func stop() -> [Float] {
@@ -980,7 +993,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func pressed() { pressed(for: takingAmbo) }
 
     func pressed(for l: AmboLink?, at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if recording { finish(); return }
+        if recording { finishByKey(); return }
         if stopping || starting { return }   // asking what plays runs the run loop, and a second press came in under the first
         guard current != nil else { report("No model", "choose one of \(cliName) models"); return }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -1026,7 +1039,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func released(at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         defer { if !starting { pressedAt = nil } }
         if starting { releasedAt = at; return }
-        if recording, let t = pressedAt, at - t >= holdSeconds { finish() }
+        if recording, let t = pressedAt, at - t >= holdSeconds { finishByKey() }
     }
 
     func soundBack() {
@@ -1035,16 +1048,44 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
-    // Ambo shows the recording: that it runs, and how loud it is, ten times a second.
-    private func tellRecording(_ l: AmboLink) {
-        l.say(["is": "recording"])
+    // Ambo shows the recording: that it runs, since when, and how loud every 50 ms of it was. `level` alone is what an
+    // older Ambo reads.
+    func tellRecording(_ l: AmboLink) {
+        l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt)])
         levelTimer?.invalidate()
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
+        var said = 0
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self, weak l] t in
             MainActor.assumeIsolated {
-                guard let self, self.recording, let l = self.link else { self?.levelTimer?.invalidate(); return }
-                l.say(["is": "level", "level": (Double(self.recorder.level()) * 100).rounded() / 100])
+                guard let self, let l, self.recording, self.link === l else { t.invalidate(); return }
+                let more = self.recorder.levels(from: said)
+                guard let last = more.last else { return }
+                l.say(["is": "level", "level": Self.short(last), "at": said, "levels": more.map(Self.short)])
+                said += more.count
             }
         }
+        RunLoop.main.add(t, forMode: .common)
+        levelTimer = t
+    }
+    private static func short(_ x: Float) -> Double { (Double(x) * 100).rounded() / 100 }
+
+    // The words go where the person is when they end it, as a paste does: begun in Ambo and ended in Safari, they are
+    // pasted there; begun in Safari and ended in Ambo, they are Ambo's.
+    private func finishByKey() {
+        if let a = takingAmbo { if link !== a { follow(into: a) } }
+        else if let l = link {
+            link = nil
+            l.say(["is": "cancelled", "elsewhere": true])
+            let n = recordingNumber, second = self.second
+            second.queue.async { second.forgetAhead(n) }
+            secondDone()
+        }
+        finish()
+    }
+    // A recording that runs goes on as Ambo's: its chat shows it from here.
+    func follow(into l: AmboLink) {
+        link = l
+        readySecond()
+        tellRecording(l)
     }
 
     var silenceTimer: Timer?, startedAt = Date()
@@ -1150,6 +1191,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func finish() {
         recording = false
         stopping = true
+        link?.say(["is": "reading"])   // at the press, not after the tail: the wave stands still at once
         DispatchQueue.main.asyncAfter(deadline: .now() + tailSeconds) { [self] in
             stopping = false
             silenceTimer?.invalidate()
@@ -1160,7 +1202,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             soundBack()
             if dead { saved?.discard(); noSound(name); return }
             if let l = link {
-                l.say(["is": "reading"])
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
             } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), saved: saved, waiters: takeWaiters()) }
         }
