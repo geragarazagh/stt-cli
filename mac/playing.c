@@ -13,6 +13,6 @@ void stt_playing(void) {
     IsPlaying f = h ? (IsPlaying)dlsym(h, "MRMediaRemoteGetNowPlayingApplicationIsPlaying") : 0;
     if (!f) _exit(2);
     f(dispatch_get_global_queue(0, 0), ^(bool playing) { _exit(playing ? 1 : 0); });
-    sleep(1);
+    usleep(300000);   // it answers in 10-20 ms; the recording waits for this, and a second of it cost the first words
     _exit(2);
 }
