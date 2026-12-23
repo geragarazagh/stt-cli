@@ -38,12 +38,14 @@ let promptTokens = 220, contextTokens = 40   // 3 under the limit for the leadin
 final class Engine: @unchecked Sendable {
     let queue = DispatchQueue(label: "engine", qos: .userInitiated)
 
-    // A dictation does not wait for the end of a file: `dictation` puts its work in line as any other, and a file being read
-    // lets through between two of its pieces (letDictationsThrough) what has come meanwhile, in its order. An hour's film held
-    // every dictation until its last piece, and by then another app was in front (2026-12-23).
+    // A dictation does not wait for the end of a file: `aheadOfFiles` puts its work in line as any other, and a file being read
+    // lets through between two of its pieces (letOthersThrough) what has come meanwhile, in its order. An hour's film held
+    // every dictation until its last piece, and by then another app was in front (2026-12-23). A changed setting (the
+    // dictionary, the language, the model) goes the same way, or the next dictation would be read without it; the file goes on
+    // with it too.
     private let lock = NSLock()
     private var waiting: [() -> Void] = [], ending = false
-    func dictation(_ work: @escaping () -> Void) {
+    func aheadOfFiles(_ work: @escaping () -> Void) {
         lock.lock(); waiting.append(work); lock.unlock()
         queue.async { _ = self.next() }
     }
@@ -52,12 +54,8 @@ final class Engine: @unchecked Sendable {
         work?()
         return work != nil
     }
-    /// On the engine's queue, between two pieces. The language heard last and the words are the file's own.
-    func letDictationsThrough() {
-        let was = (language, words)
-        while next() {}
-        (language, words) = was
-    }
+    /// On the engine's queue, between two pieces.
+    func letOthersThrough() { while next() {} }
     /// The app is ending and waits no longer: what is being read stops at its next piece.
     func giveUp() { lock.lock(); ending = true; lock.unlock() }
     private var givenUp: Bool { lock.lock(); defer { lock.unlock() }; return ending }
@@ -147,7 +145,9 @@ final class Engine: @unchecked Sendable {
 
     // What has been recognised of one sound so far: the text and the cues grow piece by piece.
     private struct Progress {
-        var text = "", spoken: String? = nil   // the language of the last piece, for the fillers that are words elsewhere
+        var text = ""
+        var heard: String?   // the language its first piece was in: between two pieces another sound may be read (letOthersThrough)
+        var spoken: String? = nil   // the language of the last piece, for the fillers that are words elsewhere
         var timed: [(start: Double, end: Double, text: String)] = []
         var count = 0   // pieces read
         var words: [TimedWord] = []   // with their times in the original sound, from a model that gives them (Parakeet)
@@ -163,17 +163,20 @@ final class Engine: @unchecked Sendable {
     }
 
     private func read(_ all: [([Float], [Stretch])], into p: inout Progress, shouldGoOn: ((Double) -> Bool)? = nil) throws {
-        guard let session else { throw Failure.noModel }
+        guard session != nil else { throw Failure.noModel }
         for (i, (piece, map)) in all.enumerated() {
             if givenUp { throw Failure.stopped }
             if let shouldGoOn, !shouldGoOn(Double(i) / Double(all.count)) { throw Failure.stopped }
+            guard let session else { throw Failure.noModel }   // each time: another model may have been chosen since the last piece
+            let last = p.heard ?? language
             // People mostly stay in one language, so the last one is tried first and a second run happens only on a change.
-            let hint = prompt(forced ?? language, after: p.text)
-            var (run, cut) = try whole(session, piece, options: options(forced ?? language, after: p.text))
-            if isWhisper, forced == nil, p.count == 0, run.language != language {
+            let hint = prompt(forced ?? last, after: p.text)
+            var (run, cut) = try whole(session, piece, options: options(forced ?? last, after: p.text))
+            if isWhisper, forced == nil, p.count == 0, run.language != last {
                 language = run.language
                 if prompt(language, after: p.text) != hint { (run, cut) = try whole(session, piece, options: options(language, after: p.text)) }
             }
+            if p.count == 0 { p.heard = language }
             // Whisper Turbo sometimes stops after a few words: «Vielen Dank.» or «Grazie.» for fifteen seconds of a speech,
             // or loops one phrase. Measured on 320 parliament speeches in eight languages (VoxPopuli): 20 pieces. The same
             // sound started 1.5 s later came out whole, so it is the decoder, not the sound. Such a piece runs again without
@@ -183,7 +186,7 @@ final class Engine: @unchecked Sendable {
             // second is a third of slow speech, and pauses are already cut.
             // A garbled piece (garbled() below) goes the same way, with one more tier at 0.4; a rerun that reads as
             // speech replaces it whatever its length.
-            let seconds = Double(piece.count) / 16000, said = forced ?? run.language ?? language
+            let seconds = Double(piece.count) / 16000, said = forced ?? run.language ?? p.heard
             if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
                     temperature: t, temperatureInc: 0, seed: t == nil ? nil : 1))) }
@@ -202,7 +205,7 @@ final class Engine: @unchecked Sendable {
                     if !cut, !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
             }
-            p.spoken = forced ?? run.language ?? language ?? p.spoken
+            p.spoken = forced ?? run.language ?? p.heard ?? p.spoken
             for w in run.words {
                 p.words.append(TimedWord(start: original(Int(max(w.t0Ms, 0)) * 16, map), end: original(Int(max(w.t1Ms, 0)) * 16, map), text: w.text))
             }
