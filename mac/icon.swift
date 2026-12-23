@@ -1,24 +1,17 @@
-// STT's icon: the sound of its own name. Usage: icon <dir> <wave.svg> writes <dir>/light.png, <dir>/dark.png and the svg.
+// STT's icon: the sound of what it does. Usage: icon <dir> <wave.svg> writes <dir>/light.png, <dir>/dark.png and the svg.
 // Since 2026-11-09 an Icon Composer icon (macOS 26+ switches it with the theme, Apple's way): ./build writes icon.json
 // and runs actool, the plate is the system's own fill.
 //
-// Measured 2026-11-05 on 42 spoken «STT» (42 voices and takes in 10 languages):
-// always three beats, as with «Speech to Text». Three lobes of equal width, each a fast rise and a slower fall, heights
-// 1 : 0.81 : 0.73. Silence between lobes is a small bar, three widths tall.
+// The words «Speech to text» as the author says them (since 2026-12-23; before, the letters «STT»): 12 takes of one recording, three
+// syllables, three bars each (the loudest moment of each third of a syllable), the median across takes. It grows to its end; TTS, its pair,
+// «Text to speech» measured the same way, falls. A quiet bar of 96 between words and nothing lower. Not mirrored: the wave as it was said.
+// The recording and the script stay private.
 //
 // Grid on the old 824 px plate: bar 32, gap 32, heights in steps of 32 (the svg keeps these units).
 import AppKit
 
-let lobe: [CGFloat] = [0.65, 1, 0.57]     // the lobe at the centre of each of its three bars, peak = 1
-let beats: [CGFloat] = [1, 0.81, 0.73]    // the three lobes
-let tallest: CGFloat = 576, bar: CGFloat = 32, pitch: CGFloat = 64, quiet: CGFloat = 96
-
-// Bar heights left to right: lobe, small bar, lobe, small bar, lobe = 11 columns.
-var heights: [CGFloat] = []
-for (i, b) in beats.enumerated() {
-    heights += lobe.map { ($0 * b * tallest / bar).rounded() * bar }
-    if i < beats.count - 1 { heights.append(quiet) }
-}
+let heights: [CGFloat] = [224, 352, 256, 96, 256, 416, 288, 96, 384, 576, 384]
+let tallest: CGFloat = 576, bar: CGFloat = 32, pitch: CGFloat = 64
 let left = 512 - pitch * 5 - bar / 2
 
 // light: bars #1C1C1E, dark: white. The plate is the system's fill now; the old 824 px plate becomes the whole
