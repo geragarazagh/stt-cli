@@ -48,6 +48,7 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli restore-words | restore-pairs               brings back removed built-in words / replacements
        stt-cli history [N] [--search QUERY] [--json]       as --history, each line with its ID
        stt-cli history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
+       stt-cli last                                        prints the last dictation's text
        stt-cli history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
        stt-cli history erase --all [--yes]                 empties Recently Deleted
        stt-cli history text ID TEXT                        replaces a recording's text

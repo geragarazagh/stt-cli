@@ -134,6 +134,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
            \(cliName) history [N] [--search QUERY] [--json]       as --history, each line with its ID
            \(cliName) history deleted [N] [--json]                prints Recently Deleted (erased forever after 30 days)
+           \(cliName) last                                        prints the last dictation's text
            \(cliName) history delete|recover|erase ID...          to Recently Deleted / back / forever (from Recently Deleted)
            \(cliName) history erase --all [--yes]                 empties Recently Deleted
            \(cliName) history text ID TEXT                        replaces a recording's text
@@ -142,7 +143,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     // Which mode, if any; the app itself (no arguments, or its own --login, --background, --pasteboard) goes on.
     var run: (() -> Never)?
     switch rest.first {
-    case "--toggle": run = rest.count == 1 ? { toggle() } : { fail(usage) }
+    case "--toggle", "toggle": run = rest.count == 1 ? { toggle() } : { fail(usage) }
     case "--add-word": run = rest.count == 2 ? { ask(["add-word", rest[1]]) } : { fail(usage) }
     case "--remove-word": run = rest.count == 2 ? { ask(["remove-word", rest[1]]) } : { fail(usage) }
     case "--add-pair": run = rest.count == 3 ? { ask(["add-pair", rest[1], rest[2]]) } : { fail(usage) }
@@ -515,7 +516,7 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
 
 let newCommands: Set<String> = ["status", "login", "start", "stop", "update", "models", "model", "language", "key", "cancel-key",
                                 "paste-text", "copy-text", "pause-media", "mute-sound", "subtitles", "keep", "restore-words",
-                                "restore-pairs", "history"]
+                                "restore-pairs", "history", "last"]
 
 // Distributed notifications between stt-cli update and the running app (updates.swift answers them).
 let sttUpdateRequest = Notification.Name("com.geragaraza.stt.cli.update")
@@ -543,6 +544,26 @@ private func appState() -> [String: Any]? {
 
 private func others() -> [NSRunningApplication] {
     NSRunningApplication.runningApplications(withBundleIdentifier: cliID).filter { $0.processIdentifier != getpid() }
+}
+
+// The windowed STT has the same bundle id and answers none of these commands: it was reported as «did not start».
+private func otherEdition() -> String? {
+    guard let u = others().first?.bundleURL, u.standardizedFileURL != cliAppBundle.bundleURL.standardizedFileURL else { return nil }
+    return "Another STT is running, \(printable(u.path)): only one of the two editions works at a time. Quit it first."
+}
+
+// What still stands between the person and a first dictation, one thing at a time; nil: nothing.
+private func missing(_ state: [String: Any]?) -> String? {
+    guard let state else { return nil }
+    if !models.contains(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) {
+        return state["downloading"] != nil ? nil : "choose a model: \(cliName) models, then \(cliName) model NAME"
+    }
+    if state["microphone"] as? String == "denied" { return "allow STT in System Settings > Privacy & Security > Microphone" }
+    if state["accessibility"] as? Bool == false {
+        return "allow STT in System Settings > Privacy & Security > Accessibility: "
+            + (storedKey("key", "mods", defaultShortcut) == defaultShortcut ? "the key \(title(defaultShortcut)) does not work before that, and nothing is pasted" : "nothing is pasted before that")
+    }
+    return nil
 }
 
 // `open -g`: started by LaunchServices like a double-click, so it is a normal app process, not a child of this one.
@@ -692,8 +713,10 @@ func keepWord(_ k: Keep) -> String {
     case "start":
         guard tail.isEmpty else { fail(usage) }
         if others().isEmpty && !(loginService.status == .enabled && kickstartJob()) { openApp() }
-        guard wait(20, { !others().isEmpty && appState() != nil }) else { fail("STT did not start.") }   // it answers commands from then on
-        print("running: yes"); exit(0)
+        guard wait(20, { !others().isEmpty && appState() != nil }) else { fail(otherEdition() ?? "STT did not start.") }   // it answers commands from then on
+        print("running: yes")
+        if let next = missing(appState()) { FileHandle.standardError.write(Data("Next: \(next)\n".utf8)) }
+        exit(0)
     case "stop":
         guard tail.isEmpty else { fail(usage) }
         others().forEach { $0.terminate() }
@@ -768,6 +791,10 @@ func keepWord(_ k: Keep) -> String {
         say([cmd])
     case "history":
         historyCommand(tail, usage: usage)
+    case "last":
+        guard tail.isEmpty else { fail(usage) }
+        guard let r = History.shared.all().first else { fail("The history is empty.") }
+        print(printable(r.text ?? "")); exit(0)
     default:
         fail(usage)
     }
@@ -798,6 +825,7 @@ func keepWord(_ k: Keep) -> String {
         if let state { d["app"] = state }
         printJSON(d)
     }
+    if let problem = missing(state) ?? (state == nil ? otherEdition() : nil) { print("next: \(problem)") }
     print("version: \(cliVersion)")
     print("running: \(state != nil ? "yes" : "no")")
     print("model: \(active ?? "none")")
@@ -924,7 +952,22 @@ func keepWord(_ k: Keep) -> String {
     do { text = try e.transcribe(try readMedia(audio)) } catch { e.release(); fail("Transcription failed: \(error)") }
     e.release()
     guard !text.isEmpty else { fail("No speech found") }
-    say(["history", "again", r.id?.uuidString ?? id, m.id, text])
+    // Corrected by hand while it was being read again: the person's words stay, as in the windowed STT.
+    let was = r.text
+    r.managedObjectContext?.refresh(r, mergeChanges: false)
+    guard r.text == was else { fail("The text was changed meanwhile and stays as it is now.") }
+    change(["history", "again", r.id?.uuidString ?? id, m.id, text], from: was)
+}
+
+@MainActor private func one(_ id: String) -> (Recording?, several: Bool) {
+    let want = id.uppercased(), hits = (History.shared.all() + History.shared.trash()).filter { $0.id?.uuidString.hasPrefix(want) == true }
+    return (want.count >= 8 && hits.count == 1 ? hits.first : nil, hits.count > 1)
+}
+
+// A text that takes another's place: the old one, perhaps corrected by hand, is nowhere else and is printed on standard error.
+private func change(_ command: [String], from old: String?) -> Never {
+    if let old, !old.isEmpty, old != command.last { FileHandle.standardError.write(Data("Before: \(printable(old))\n".utf8)) }
+    say(command)
 }
 
 // The running app owns its updater (one Sparkle per app, and the install replaces the bundle it runs from), so the check

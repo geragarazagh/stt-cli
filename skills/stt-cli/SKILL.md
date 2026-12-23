@@ -27,7 +27,7 @@ stt-cli login on            # Open at Login; shows as «STT» in System Settings
 stt-cli status              # everything below, plus permissions and the last problem
 ```
 
-Grants: System Settings > Privacy & Security > Microphone (recording) and Accessibility (the default key ⌥⌘Space and pasting). Without Accessibility the text stays on the clipboard. What the windowed app showed in an alert (no microphone, a password field in front, a failed recognition, a dictation cut off by a crash) is `lastProblem` in `stt-cli status`.
+Grants: System Settings > Privacy & Security > Microphone (recording) and Accessibility (the default key ⌥⌘Space and pasting). Without Accessibility the text stays on the clipboard. What the windowed app showed in an alert (no microphone, a password field in front, a failed recognition, a dictation cut off by a crash) is `lastProblem` in `stt-cli status` (the ones before it: `earlierProblems`), and a press that recorded nothing or gave no text is heard as the alert sound. `lastDictation` says where the last text went: pasted, or waiting on the clipboard because another app had come to the front. `next`, the first line when there is one, is what still stands before the key works.
 
 ## Settings
 
@@ -65,6 +65,7 @@ stt-cli restore-words; stt-cli restore-pairs   # bring back removed built-in ent
 
 ```sh
 stt-cli history 20 [--search QUERY] [--json]   # as --history, each line with its ID first
+stt-cli last                                   # the last dictation's text
 stt-cli history deleted [--json]               # Recently Deleted, erased after 30 days
 stt-cli history delete ID...                   # to Recently Deleted (an id or its first 8+ characters)
 stt-cli history recover ID...
