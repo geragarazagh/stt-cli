@@ -1194,6 +1194,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     let tailSeconds = 0.3
     var stopping = false
     func finish() {
+        let front = Self.front   // at the press: where the person wants the text
         recording = false
         stopping = true
         link?.say(["is": "reading"])   // at the press, not after the tail: the wave stands still at once
@@ -1208,7 +1209,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             if dead { saved?.discard(); noSound(name); return }
             if let l = link {
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
-            } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), saved: saved, waiters: takeWaiters()) }
+            } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), into: front, saved: saved, waiters: takeWaiters()) }
         }
     }
 
@@ -1218,7 +1219,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends.
-    func transcribe(_ pcm: [Float], recording: Int, secret: Bool, saved: Unfinished?, waiters: [(String) -> Void]) {
+    func transcribe(_ pcm: [Float], recording: Int, secret: Bool, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void]) {
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         working += 1; dictating += 1
@@ -1228,7 +1229,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
-                    let delivered = self.deliver(text, secret: secret)
+                    let delivered = self.deliver(text, secret: secret, into: front)
                     self.handOut(delivered ? text : "", to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
                     if text.isEmpty, !secret, !IsSecureEventInputEnabled(), pcm.count >= 5 * 16000 { self.noSpeech(pcm, m, language) }
@@ -1308,15 +1309,19 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
-    @discardableResult func deliver(_ text: String, secret: Bool) -> Bool {
+    // `into`: the app in front when the recording ended. Another one is there now: the person went on to something else while
+    // the text was being made, and ⌘V would land in it, so the text waits on the clipboard, whatever Copy Text says.
+    static var front: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
         if secret || IsSecureEventInputEnabled() {
             NSSound.beep()   // as for a silent microphone: a whole dictation went nowhere, and nothing else would show it
             report(L("A password field is active"), L("The text was not pasted or copied."))
             return false
         }
-        let copy = isOn("copyText", true)
-        let paste = pasteboard == .general && isOn("paste", true)
+        let elsewhere = into != nil && Self.front != into
+        let copy = isOn("copyText", true) || elsewhere && isOn("paste", true)
+        let paste = pasteboard == .general && isOn("paste", true) && !elsewhere
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
             restore = nil
