@@ -306,7 +306,7 @@ extension App {
         guard !looking, !isSecond || secondLoaded, all.count - from >= max(30 * 16000, looked - from + 5 * 16000) else { return }
         begun(all.count)
         let e = isSecond ? second : engine, more = Array(all[from...])
-        e.queue.async {
+        e.dictation {
             let next = e.readAhead(number, from: from, more)
             DispatchQueue.main.async { then(next) }
         }
@@ -320,7 +320,9 @@ extension App {
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
-        first.queue.async(group: group) {
+        group.enter()
+        first.dictation {
+            defer { group.leave() }
             do { if !first.loaded, let m { try first.load(path: m.path.path) }; text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
         }
         if two {
