@@ -972,8 +972,11 @@ private func printableLines(_ s: String) -> String { s.components(separatedBy: "
 
 // A text that takes another's place: the old one, perhaps corrected by hand, is nowhere else and is printed on standard error.
 private func change(_ command: [String], from old: String?) -> Never {
+    guard let data = try? JSONSerialization.data(withJSONObject: command), data.count < commandLimit else { fail("Too long.") }
+    guard let text = request(String(decoding: data, as: UTF8.self) + "\n") else { fail("STT is not running: \(cliName) start") }
+    guard text.hasPrefix("ok ") else { fail(text.isEmpty ? "STT did not answer." : text) }
     if let old, !old.isEmpty, !command.contains(old) { FileHandle.standardError.write(Data("Before: \(printableLines(old))\n".utf8)) }
-    say(command)
+    print(text.dropFirst(3)); exit(0)
 }
 
 // The running app owns its updater (one Sparkle per app, and the install replaces the bundle it runs from), so the check
