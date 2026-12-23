@@ -46,11 +46,13 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func cancel() {
         stopped = true
+        // Now, not on the queue: there it waited behind the checksum of a gigabyte and took away the .part of the same model's
+        // next download. What this one still has open is a file without a name.
+        try? FileManager.default.removeItem(at: part)
         queue.addOperation {
             self.task?.cancel()
             self.closeFile()
             self.session?.invalidateAndCancel()
-            try? FileManager.default.removeItem(at: self.part)
         }
     }
 
@@ -69,6 +71,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive r: URLResponse, completionHandler c: @escaping (URLSession.ResponseDisposition) -> Void) {
         let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+        guard !stopped else { c(.cancel); return }   // the .part may be the next download's by now
         // The server is busy, not without the file: tried again like a broken line (didCompleteWithError).
         if code == 429 || (500..<600).contains(code) { refusal = "HTTP \(code)"; c(.cancel); return }
         refusal = nil
@@ -122,7 +125,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         session?.finishTasksAndInvalidate()
         do {
             let h = try sha256(of: part)
-            guard !stopped else { try? FileManager.default.removeItem(at: part); return }
+            guard !stopped else { return }
             guard h == sha else {
                 try? FileManager.default.removeItem(at: part)
                 done("\(url)\nSHA-256 \(h)")
@@ -131,7 +134,7 @@ final class Download: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             try FileManager.default.moveItem(at: part, to: target)
             done(nil)
         } catch {
-            done("\(part.path)\n\(error)")
+            if !stopped { done("\(part.path)\n\(error)") }
         }
     }
 }
