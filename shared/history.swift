@@ -241,11 +241,13 @@ enum KeepMenu {
 
     // At launch: a sound whose row a crash kept from being written, or whose row went and it did not, lay in the folder where
     // nothing showed or erased it. It goes to Recently Deleted, where it can be heard, taken back, and is erased in its time;
-    // not erased here, since a history lost or put back from a backup would have its sound erased with it.
-    func takeStrays() {
-        guard keep != .never, let ctx = context, let rows = try? ctx.fetch(NSFetchRequest<Recording>(entityName: "Recording")) else { return }
+    // not erased here, since a history lost or put back from a backup would have its sound erased with it. How many: the app says
+    // so, for the 30 days are all the time there is to take them back.
+    func takeStrays() -> Int {
+        guard keep != .never, let ctx = context, let rows = try? ctx.fetch(NSFetchRequest<Recording>(entityName: "Recording")) else { return 0 }
         let known = Set(rows.compactMap(\.audio)), hourAgo = Date().addingTimeInterval(-3600)
         let files = (try? FileManager.default.contentsOfDirectory(at: historyFolder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        var found = 0
         for u in files where u.pathExtension == "m4a" && !known.contains(u.lastPathComponent) {
             guard let id = UUID(uuidString: u.deletingPathExtension().lastPathComponent),
                   let made = (try? u.resourceValues(forKeys: [.creationDateKey]))?.creationDate, made < hourAgo,   // not one being written now
@@ -253,8 +255,9 @@ enum KeepMenu {
             let r = Recording(context: ctx)
             r.id = id; r.created = made; r.removed = Date(); r.audio = u.lastPathComponent
             r.duration = Double(f.length) / f.processingFormat.sampleRate
+            found += 1
         }
-        save()
+        return save() ? found : 0
     }
 
     // For ever: the rows and their audio; the caller has asked the person once.
