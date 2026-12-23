@@ -187,8 +187,15 @@ extension App {
         l.closed = { [weak self, weak l] in
             guard let self, self.ambo === l else { return }
             self.ambo = nil
-            // Nobody is left to take it: kept in the history (Recently Deleted), not pasted into whatever is in front.
-            if self.recording, self.link === l { self.cancel() }
+            // Ambo quit, was updated or crashed under a dictation: the person goes on speaking. Ambo back within a minute shows it
+            // again (`takes`); ended by the key before that, the text is pasted. Then nobody is left to take it: kept in the
+            // history (Recently Deleted), or a microphone would stay open unseen. (Until 2026-12-23 it was cut at once.)
+            guard self.recording, self.link === l else { return }
+            self.link = nil
+            let n = self.recordingNumber
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                if self.recording, self.recordingNumber == n, self.link == nil { self.cancel() }
+            }
         }
         ambo = l
     }
