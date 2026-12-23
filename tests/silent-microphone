@@ -32,6 +32,15 @@ func still(_ name: String, _ parts: [(Double, Float)], begin: Double? = nil, _ w
     let got = w.still(all)
     if abs(got - want) < 0.2 { print("ok    \(name)") } else { print("FAIL  \(name): \(got)"); fails += 1 }
 }
+func speech(_ name: String, _ parts: [(Double, Float)], _ want: Bool) {
+    var all: [Float] = []
+    for (seconds, db) in parts { for i in 0..<Int(seconds * 16000) { all.append((i % 2 == 0 ? 1 : -1) * powf(10, db / 20)) } }
+    if SilenceWatch.speech(in: all[...]) == want { print("ok    \(name)") } else { print("FAIL  \(name)"); fails += 1 }
+}
+speech("a low voice over a quiet room", [(30, -65), (5, -48), (25, -65)], true)
+speech("speech nearly all the time", (0..<20).flatMap { _ in [(2.2, -30), (0.8, -60)] as [(Double, Float)] }, true)
+speech("a room, a door and a cough", [(20, -60), (0.3, -20), (30, -60), (0.6, -25), (9, -60)], false)
+speech("nothing at all", [(60, -200)], false)
 still("a pause of a minute in a quiet room", [(5, -30), (60, -65)], 0)
 still("a headset muted after a voice", [(5, -30), (25, -120)], 25)
 still("and unmuted", [(5, -30), (25, -120), (1, -40)], 0)

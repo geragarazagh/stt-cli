@@ -205,11 +205,14 @@ extension App {
     }
 
     // Nobody shows this recording any more. After a minute in which nothing was said it is cancelled and kept in Recently
-    // Deleted, or a microphone would stay open unseen; while the person speaks it is theirs to end.
-    private func leftAlone(_ n: Int) {
+    // Deleted, or a microphone would stay open unseen. While somebody speaks it goes on, for ten minutes: a television in the
+    // room speaks too. Then it ends as at the longest a recording may be, with its text in the history.
+    private func leftAlone(_ n: Int, minutes: Int = 1) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
             guard self.recording, self.recordingNumber == n, self.link == nil else { return }
-            if self.recorder.spoken(inLast: 60) { self.leftAlone(n) } else { self.cancel() }
+            if !self.recorder.spoken(inLast: 60) { self.cancel() }
+            else if minutes >= 10 { self.finish(byItself: L("The recording was ended: Ambo quit 10 minutes ago")) }
+            else { self.leftAlone(n, minutes: minutes + 1) }
         }
     }
 
@@ -312,7 +315,7 @@ extension App {
         guard !looking, !isSecond || secondLoaded, all.count - from >= max(30 * 16000, looked - from + 5 * 16000) else { return }
         begun(all.count)
         let e = isSecond ? second : engine, more = Array(all[from...])
-        e.dictation {
+        e.aheadOfFiles {
             let next = e.readAhead(number, from: from, more)
             DispatchQueue.main.async { then(next) }
         }
@@ -327,7 +330,7 @@ extension App {
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
-        first.dictation {
+        first.aheadOfFiles {
             defer { group.leave() }
             do { if !first.loaded, let m { try first.load(path: m.path.path) }; text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
         }

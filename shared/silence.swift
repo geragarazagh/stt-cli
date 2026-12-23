@@ -30,6 +30,23 @@ struct SilenceWatch {
     // The microphone was opened anew: what came before is not its silence.
     mutating func begin(at n: Int) { loud = n; seen = n }
 
+    // Two seconds in all of something 12 dB and more over the quiet of these samples: a voice, however low, and not a door or a
+    // cough. The quiet is the lower fifth of the tenths, and exact zeros are no quiet to measure from.
+    static func speech(in samples: ArraySlice<Float>) -> Bool {
+        let tenth = 1600
+        var db: [Float] = []
+        var i = samples.startIndex
+        while i + tenth <= samples.endIndex {
+            var sum: Float = 0
+            for x in samples[i..<(i + tenth)] { sum += x * x }
+            db.append(max(10 * log10(max(sum / Float(tenth), 1e-12)), floor))
+            i += tenth
+        }
+        guard !db.isEmpty else { return false }
+        let quiet = db.sorted()[db.count / 5]
+        return db.filter { $0 > quiet + 12 }.count >= 20
+    }
+
     private static func above(_ samples: [Float], _ from: Int, _ count: Int) -> Bool {
         var sum: Float = 0
         for x in samples[from..<(from + count)] { sum += x * x }

@@ -55,7 +55,7 @@ final class Recorder {
 
     func start() throws {
         lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
-        otherRefused = 0; otherAgain = 0; lostSince = nil
+        otherRefused = 0; otherAgain = 0; lostSince = nil; had = 0; grew = ProcessInfo.processInfo.systemUptime
         started = Date(); startedUp = ProcessInfo.processInfo.systemUptime
         #if TESTCOPY
         if let f = UserDefaults.standard.string(forKey: "testSound") { try play(f); return }
@@ -239,21 +239,25 @@ final class Recorder {
         }
     }
 
-    // Whether somebody spoke in the last seconds: speech rises and falls by far more than 15 dB, a room's own noise does not.
+    // Whether somebody spoke in the last seconds; in a call always, the other side is not in the microphone's sound.
     func spoken(inLast seconds: Int) -> Bool {
-        lock.lock(); let end = samples.count / 800; lock.unlock()
-        let bars = levels(from: max(0, end - seconds * 20))
-        return (bars.max() ?? 0) - (bars.min() ?? 0) > 0.3
+        if other != nil { return true }
+        lock.lock(); defer { lock.unlock() }
+        return SilenceWatch.speech(in: samples.suffix(seconds * 16000))
     }
 
-    var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(samples.count) / 16000 }
+    // By the clock, not by the sound: a microphone may stop giving any.
+    var seconds: Double { ProcessInfo.processInfo.systemUptime - startedUp }
 
     // For how long the microphone has given nothing, not even its own noise. In a call it may (listening); while it is away
-    // that is said already (onLost).
+    // that is said already (onLost). A device whose sound stops coming altogether is counted by the clock.
+    private var had = 0, grew: TimeInterval = 0
     func still() -> Double {
         guard other == nil, engine != nil else { return 0 }
         lock.lock(); defer { lock.unlock() }
-        return silence.still(samples)
+        let now = ProcessInfo.processInfo.systemUptime
+        if samples.count != had { had = samples.count; grew = now }
+        return silence.still(samples) + (now - grew)
     }
 
     var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
@@ -574,10 +578,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // What ambo.swift, the same file in both editions, asks of the app.
-    func readingBegan() { working += 1; dictating += 1 }
+    func readingBegan() { lastText = "given to Ambo"; working += 1; dictating += 1 }
     func readingEnded(_ r: Recording?) { working -= 1; dictating -= 1 }
     // The words are not lost with the reading: the sound waits in Recently Deleted.
     func notRead(_ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?, _ error: Error) {
+        lastText = "no text: the reading failed"
         report(L("Transcription failed"), "\(error)")
         History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language))
     }
@@ -607,7 +612,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // And every hour: the period runs out for one who does not dictate too.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { History.shared.purge() } }.tolerance = 600
         History.shared.purge()   // what the keep setting no longer allows
-        History.shared.takeStrays()
+        let strays = History.shared.takeStrays()
+        if strays > 0 { report("Recordings without their text were found: \(strays)", "they are in \(cliName) history deleted for 30 days; \(cliName) history recover ID, then history again ID") }
         toRescue = History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         if !toRescue.isEmpty {
             report("\(toRescue.count == 1 ? "A dictation was" : "\(toRescue.count) dictations were") cut off when STT last ended",
@@ -753,7 +759,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let all = Words.words, preset = Set(presetWords.map { $0.lowercased() }), pairs = Words.replacements
         let own = all.filter { !preset.contains($0.lowercased()) }, builtIn = all.filter { preset.contains($0.lowercased()) }
         let engine = self.engine
-        engine.queue.async { engine.ownWords = own; engine.builtIn = builtIn; engine.pairs = pairs }
+        engine.aheadOfFiles { engine.ownWords = own; engine.builtIn = builtIn; engine.pairs = pairs }
     }
 
     // Values another device of the person's set (store.swift): the engine follows at once.
@@ -773,7 +779,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let chosen = UserDefaults.standard.string(forKey: "language")
         let code = chosen.flatMap { c in current?.languages.contains(c) == true ? c : nil }
         let engine = self.engine
-        engine.queue.async { engine.forced = code }
+        engine.aheadOfFiles { engine.forced = code }
     }
 
     // The switches of the window, by the names `stt-cli` uses, and their defaults there.
@@ -849,10 +855,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             "modelLoading": loading,
         ]
         if let m = downloading { d["downloading"] = m.id; d["downloadProgress"] = (progress * 100).rounded() / 100 }
-        if let lastText { d["lastDictation"] = lastText }
         let time = ISO8601DateFormatter()
+        if let lastText { d["lastDictation"] = "\(time.string(from: lastTextAt)) \(lastText)" }
         if let p = lastProblem { d["lastProblem"] = p.text; d["lastProblemAt"] = time.string(from: p.time) }
-        if !earlierProblems.isEmpty { d["earlierProblems"] = earlierProblems.map { "\(time.string(from: $0.time)) \($0.text)" } }
+        if !earlierProblems.isEmpty { d["earlierProblems"] = earlierProblems.map { "\(time.string(from: $0.time)) \($0.text.prefix(300))" } }
         guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
     }
@@ -943,7 +949,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if m.id == current?.id {
             UserDefaults.standard.removeObject(forKey: "model")
             let engine = self.engine
-            engine.queue.async { engine.unload() }
+            engine.aheadOfFiles { engine.unload() }
         }
         do {
             try FileManager.default.removeItem(at: m.path)
@@ -969,7 +975,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let engine = self.engine
             working += 1
             engine.queue.async {
-                let text = (try? engine.transcribe(try readMedia(u)) { _ in engine.letDictationsThrough(); return true }) ?? ""
+                let text = (try? engine.transcribe(try readMedia(u)) { _ in engine.letOthersThrough(); return true }) ?? ""
                 DispatchQueue.main.async {
                     self.working -= 1
                     guard !text.isEmpty else { return }
@@ -984,7 +990,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         loading = true
         applyLanguage()
         let engine = self.engine
-        engine.queue.async {
+        engine.aheadOfFiles {
             do {
                 try engine.load(path: m.path.path)
                 DispatchQueue.main.async { self.loading = false; self.askPermissions(); self.ambo?.ready(); self.rescue() }
@@ -1027,9 +1033,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case "recover":
             let gone = rs.filter { $0.removed != nil }   // one in the list keeps its own period
             guard History.shared.recover(gone) else { return "The history could not be written: nothing was recovered." }
-            if gone.count < rs.count { return "ok Recovered: \(gone.count) (\(rs.count - gone.count) not in Recently Deleted)" }
             let silent = rs.filter(\.notTranscribed)
-            return "ok Recovered: \(rs.count)" + (silent.isEmpty ? "" : silent.map { "; not transcribed yet: \(cliName) history again \($0.id?.uuidString ?? "")" }.joined())
+            return "ok Recovered: \(gone.count)" + (gone.count < rs.count ? " (\(rs.count - gone.count) not in Recently Deleted)" : "") + (silent.isEmpty ? "" : silent.map { "; not transcribed yet: \(cliName) history again \($0.id?.uuidString ?? "")" }.joined())
         case "erase":
             // As the window: Delete Forever is for Recently Deleted; a recording in the list goes there first.
             if let r = rs.first(where: { $0.removed == nil }) {
@@ -1041,10 +1046,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             guard args[1].unicodeScalars.count <= 100_000 else { return "Longer than 100 000 characters." }
             guard History.shared.edit(rs[0], text: args[1]) else { return "The history could not be written: the text is as it was." }
             return "ok Text changed."
-        case "again" where args.count == 3:
+        case "again" where args.count == 4:
             // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the
             // record takes the text and the model, as the window's again() does.
             guard let m = modelNamed( args[1]) else { return "No model «\(args[1])»." }
+            // Corrected by hand while it was being read again: the person's words stay. Compared here, where the text is changed:
+            // stt-cli, another process, goes on seeing the text it began with.
+            guard digest(rs[0].text) == args[3] else { return "The text was changed meanwhile and stays as it is now." }
             guard History.shared.reread(rs[0], text: args[2], model: m.id) else { return "The history could not be written: the text is as it was." }
             return "ok Transcribed again with \(m.title)."
         default:
@@ -1093,7 +1101,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         do {
             try recorder.start()
             recording = true
-            pressedAt = at; startedAt = Date(); microphoneStill = false
+            pressedAt = at; startedAt = Date(); microphoneStill = false; saidStill = false
             silenceTimer?.invalidate()
             silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
@@ -1120,20 +1128,23 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
-    var silenceTimer: Timer?, startedAt = Date(), microphoneStill = false
+    var silenceTimer: Timer?, startedAt = Date(), microphoneStill = false, saidStill = false
     private func checkMicrophone() {
         guard recording else { silenceTimer?.invalidate(); return }
         switch recorder.listening() {
         case .waiting: break
         case .heard:
-            // It lived and has given nothing since: the person speaks to a muted headset.
+            // It lived and has given nothing since: the person speaks to a muted headset. Heard once in a recording: some
+            // microphones cut every pause to nothing, and some people mute theirs to think.
             let still = recorder.still()
             if still >= SilenceWatch.gone, !microphoneStill {
                 microphoneStill = true
-                mute.off()   // or the sound would not be heard
-                NSSound.beep()
+                if !saidStill { saidStill = true; mute.off(); NSSound.beep() }   // muted, it would not be heard
                 report("No sound from “\(Recorder.microphoneName())”", "nothing has come for \(Int(SilenceWatch.gone)) seconds; STT goes on listening")
-            } else if still < 1 { microphoneStill = false }
+            } else if still < 1, microphoneStill {
+                microphoneStill = false
+                if isOn("mute") && !inCall() { mute.on() }
+            }
         case .nothing:
             silenceTimer?.invalidate()
             let name = Recorder.microphoneName()   // before the stop, while it is the one in use
@@ -1186,7 +1197,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.writeDown(); self.readAhead()
-                if self.recording, self.recorder.seconds >= Self.mostSeconds { self.finish(atLimit: true) }
+                if self.recording, self.recorder.seconds >= Self.mostSeconds { self.finish(byItself: L("The recording was ended after 3 hours")) }
             }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -1208,7 +1219,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     private func look(_ e: Engine, _ n: Int, from: Int, _ more: [Float], then: @escaping (Int) -> Void) {
-        e.dictation {
+        e.aheadOfFiles {
             let next = e.readAhead(n, from: from, more)
             DispatchQueue.main.async { if self.recordingNumber == n { then(next) } }
         }
@@ -1239,9 +1250,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // tail doesn't record them. A press during the tail is ignored.
     let tailSeconds = 0.3
     var stopping = false
-    func finish(atLimit: Bool = false) {
+    // `byItself`: nobody pressed the key, and this says why. Heard and said now, not once the text is made: the person may
+    // still be speaking.
+    func finish(byItself why: String? = nil) {
+        if let why {
+            mute.off()
+            NSSound.beep()
+            report(why, L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
+        }
         // At the press: where the person wants the text, and whether that is a password field.
-        let front = atLimit ? Self.nobody : Self.front, field = IsSecureEventInputEnabled()
+        let front = why != nil ? Self.nobody : Self.front, field = IsSecureEventInputEnabled()
         recording = false
         stopping = true
         link?.say(["is": "reading"])   // at the press, not after the tail: the wave stands still at once
@@ -1271,7 +1289,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         working += 1; dictating += 1
-        engine.dictation {
+        engine.aheadOfFiles {
             do {
                 if !engine.loaded, let m { try engine.load(path: m.path.path) }   // it did not load at launch: once more, for the words said
                 let text = try engine.transcribe(pcm, recording: recording)
@@ -1280,6 +1298,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     let delivered = self.deliver(text, secret: secret, into: front)
                     self.handOut(delivered ? text : "", to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
+                    if text.isEmpty { self.lastText = "no text: no speech was found" }
                     if text.isEmpty, !secret, pcm.count >= 5 * 16000 {
                         self.noSpeech(pcm, m, language)
                         if !self.recording { NSSound.beep() }   // as a failed reading: the person waits for a text that does not come
@@ -1294,6 +1313,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             } catch {
                 DispatchQueue.main.async {
                     self.working -= 1; self.dictating -= 1
+                    self.lastText = "no text: the reading failed"
                     self.handOut("", to: waiters)
                     // The words are not lost with the reading: the sound waits in Recently Deleted.
                     if secret { saved?.discard() } else { History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)) }
@@ -1342,7 +1362,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
                 do {
-                    let r = try engine.transcribeTimed(try readMedia(url)) { _ in engine.letDictationsThrough(); return !quitting.now }
+                    let r = try engine.transcribeTimed(try readMedia(url)) { _ in engine.letOthersThrough(); return !quitting.now }
                     c.resume(returning: .success(paragraphs(r.text, r.cues)))
                 } catch { c.resume(returning: .failure(error)) }
             }
@@ -1370,12 +1390,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let p = NSWorkspace.shared.frontmostApplication?.processIdentifier
         return p == ProcessInfo.processInfo.processIdentifier ? nil : p
     }
-    var lastText: String?   // where the last dictation's text went, for `status`: nothing on the screen says it
+    private var lastTextAt = Date()
+    var lastText: String? { didSet { lastTextAt = Date() } }   // where the last dictation's text went, for `status`: nothing on the screen says it
     @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
-        // Ended by itself, at the longest a recording may be: nobody asked for it here. The history has it, or the clipboard.
+        // Ended by itself (finish): nobody asked for it here. The history has it, or the clipboard.
         if into == Self.nobody {
-            report(L("The recording was ended after 3 hours"), L(History.shared.keep == .never ? "The text is on the clipboard." : "The text is in the history."))
+            lastText = History.shared.keep == .never ? "on the clipboard (the recording ended by itself)" : "in the history only (the recording ended by itself)"
             if History.shared.keep == .never { copyOut(text, always: true) }
             return true
         }

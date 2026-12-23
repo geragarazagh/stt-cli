@@ -46,6 +46,7 @@
 
 import AppKit
 import AVFoundation
+import CryptoKit
 import Security
 import ServiceManagement
 
@@ -398,7 +399,7 @@ func request(_ line: String) -> String? {
     let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
     guard ok else { close(fd); return nil }
     _ = line.withCString { write(fd, $0, strlen($0)) }
-    let answer = readSocket(fd, limit: 16384, seconds: 10, toNewline: false)
+    let answer = readSocket(fd, limit: commandLimit, seconds: 10, toNewline: false)
     close(fd)
     return printable(String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
@@ -794,7 +795,7 @@ func keepWord(_ k: Keep) -> String {
     case "last":
         guard tail.isEmpty else { fail(usage) }
         guard let r = History.shared.all().first else { fail("The history is empty.") }
-        print(printable(r.text ?? "")); exit(0)
+        print(printableLines(r.text ?? "")); exit(0)
     default:
         fail(usage)
     }
@@ -823,6 +824,7 @@ func keepWord(_ k: Keep) -> String {
         ]
         for (name, on) in switches { d[name] = on }
         if let state { d["app"] = state }
+        if let problem = missing(state) ?? (state == nil ? otherEdition() : nil) { d["next"] = problem }
         printJSON(d)
     }
     if let problem = missing(state) ?? (state == nil ? otherEdition() : nil) { print("next: \(problem)") }
@@ -948,17 +950,20 @@ func keepWord(_ k: Keep) -> String {
         guard let x = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) else { fail("No model: choose one of \(cliName) models") }
         m = x
     }
+    let was = r.text   // before the reading, which takes minutes
     let e = cliEngine(m)
     let text: String
     do { text = try e.transcribe(try readMedia(audio)) } catch { e.release(); fail("Transcription failed: \(error)") }
     e.release()
     guard !text.isEmpty else { fail("No speech found") }
-    // Corrected by hand while it was being read again: the person's words stay, as in the windowed STT.
-    let was = r.text
-    r.managedObjectContext?.refresh(r, mergeChanges: false)
-    guard r.text == was else { fail("The text was changed meanwhile and stays as it is now.") }
-    change(["history", "again", r.id?.uuidString ?? id, m.id, text], from: was)
+    change(["history", "again", r.id?.uuidString ?? id, m.id, text, digest(was)], from: was)
 }
+
+// A text by its fingerprint, for the app to see that it is still the one the command read.
+func digest(_ text: String?) -> String { SHA256.hash(data: Data((text ?? "").utf8)).map { String(format: "%02x", $0) }.joined() }
+
+// Lines stay lines; each goes through printable.
+private func printableLines(_ s: String) -> String { s.components(separatedBy: "\n").map(printable).joined(separator: "\n") }
 
 @MainActor private func one(_ id: String) -> (Recording?, several: Bool) {
     let want = id.uppercased(), hits = (History.shared.all() + History.shared.trash()).filter { $0.id?.uuidString.hasPrefix(want) == true }
@@ -967,7 +972,7 @@ func keepWord(_ k: Keep) -> String {
 
 // A text that takes another's place: the old one, perhaps corrected by hand, is nowhere else and is printed on standard error.
 private func change(_ command: [String], from old: String?) -> Never {
-    if let old, !old.isEmpty, old != command.last { FileHandle.standardError.write(Data("Before: \(printable(old))\n".utf8)) }
+    if let old, !old.isEmpty, !command.contains(old) { FileHandle.standardError.write(Data("Before: \(printableLines(old))\n".utf8)) }
     say(command)
 }
 
