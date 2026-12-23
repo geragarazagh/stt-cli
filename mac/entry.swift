@@ -736,7 +736,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         RecordingOrder.shared.set(cancelKey: nil)
         keyTap?.stop()
         keyTap = nil
-        if recording || stopping { writtenDown(recorder.stop(), call: true)?.settle(); soundBack() }   // found again at the next launch
+        if recording || stopping { writtenDown(recorder.stop(), call: true, secret: link == nil && IsSecureEventInputEnabled())?.settle(); soundBack() }   // found again at the next launch
         control.stop()
         download?.cancel()
         for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
@@ -1161,13 +1161,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         guard recording, let u = unfinished else { return }
         let more = recorder.since(unfinishedTo)
         unfinishedTo += more.count
-        if !IsSecureEventInputEnabled() { u.append(more) }   // a password field: what is said now is passed over
+        if link != nil || !IsSecureEventInputEnabled() { u.append(more) }   // a password field: what is said now is passed over
     }
     // The recording has ended: the whole of it, until its text is made.
-    private func writtenDown(_ pcm: [Float], call: Bool) -> Unfinished? {
+    private func writtenDown(_ pcm: [Float], call: Bool, secret: Bool) -> Unfinished? {
         let u = unfinished
         unfinished = nil
-        if IsSecureEventInputEnabled() { u?.discard(); return nil }
+        if secret { u?.discard(); return nil }
         if call { u?.replace(pcm) } else if pcm.count > unfinishedTo { u?.append(Array(pcm[unfinishedTo...])) }
         return u
     }
@@ -1218,12 +1218,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         guard recording else { return }
         recording = false
         stopReadingAhead(forget: true)
-        let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+        // Said to Ambo, it goes into Ambo's own field: no password field takes part in it.
+        let secret = link == nil && IsSecureEventInputEnabled()
+        let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call, secret: secret)
         soundBack()
         link?.say(["is": "cancelled"])
         // To Recently Deleted, as anything else thrown away (history.swift, addCancelled); never what was said while a
         // password field is active, which is not kept either when it is not cancelled (deliver).
-        guard keep, !IsSecureEventInputEnabled() else { saved?.discard(); return }
+        guard keep, !secret else { saved?.discard(); return }
         History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language")))
     }
 
@@ -1244,12 +1246,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             // Stopped before the 3 seconds were over (a short phrase with the key held), and not a sound came in it.
             let dead = Date().timeIntervalSince(startedAt) >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let secret = link == nil && field
+            let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call, secret: secret)
             soundBack()
             if dead { saved?.discard(); noSound(name); return }
             if let l = link {
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
-            } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), into: front, saved: saved, waiters: takeWaiters()) }
+            } else { transcribe(pcm, recording: recordingNumber, secret: secret, into: front, saved: saved, waiters: takeWaiters()) }
         }
     }
 
@@ -1272,7 +1275,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     let delivered = self.deliver(text, secret: secret, into: front)
                     self.handOut(delivered ? text : "", to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
-                    if text.isEmpty, !secret, !IsSecureEventInputEnabled(), pcm.count >= 5 * 16000 { self.noSpeech(pcm, m, language) }
+                    if text.isEmpty, !secret, pcm.count >= 5 * 16000 {
+                        self.noSpeech(pcm, m, language)
+                        if !self.recording { NSSound.beep() }   // as a failed reading: the person waits for a text that does not come
+                    }
                     // Not kept when a password field withheld it: it may be a password said aloud.
                     History.shared.add(text: delivered ? text : "", samples: pcm, model: m?.id ?? "", language: language) { r in
                         // Pasted but not taken by the history (a full disk): the copy waits for the next launch.
@@ -1341,14 +1347,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // where any app could read it. The windowed STT said so in an alert; here it is the last problem.
     // Some apps hold Secure Input for a while after their password field (a terminal's Secure Keyboard Entry too).
     // Copy Text for a text that is not pasted from here: Ambo puts it into its own field, and the rest is as in any app.
-    func copyOut(_ text: String) {
-        guard !text.isEmpty, isOn("copyText", true), !IsSecureEventInputEnabled() else { return }
+    func copyOut(_ text: String, always: Bool = false) {
+        guard !text.isEmpty, always || isOn("copyText", true) else { return }
         restore = nil
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
 
     // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
+    // On only now, it holds the paste back and nothing else: the dictation was over by then, so what is in it is no password,
+    // and it waits as one ended in another app does (until 2026-12-23 it was thrown away, sound and all).
     // `into`: the app in front when the recording ended. Another one is there now: the person went on to something else while
     // the text was being made, and ⌘V would land in it, so the text waits on the clipboard, whatever Copy Text says.
     // STT itself in front (ended with its window's button) names no place: the text goes into the app the person clicks next.
@@ -1366,11 +1374,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
         if secret {
             NSSound.beep()   // as for a silent microphone: a whole dictation went nowhere, and nothing else would show it
+            lastText = "withheld: a password field was active"
             report(L("A password field is active"), L("The text was not pasted or copied."))
             return false
         }
-        let elsewhere = into != nil && Self.front != into
-        let copy = isOn("copyText", true) || elsewhere && isOn("paste", true)
+        let elsewhere = into != nil && Self.front != into || IsSecureEventInputEnabled()
         let paste = pasteboard == .general && isOn("paste", true) && !elsewhere
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
@@ -1378,6 +1386,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
         }
+        lastText = paste && AXIsProcessTrusted() ? "pasted" : (copy || paste ? "on the clipboard" : "in the history only")
+            + (into != nil && Self.front != into ? " (another app had come to the front)" : elsewhere ? " (a password field was active by then)" : "")
         guard paste else { return true }
         guard AXIsProcessTrusted() else {
             report("The text is on the clipboard", "pasting it needs Accessibility: System Settings > Privacy & Security > Accessibility")
