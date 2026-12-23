@@ -173,9 +173,11 @@ private var onHotKeyUp: ((TimeInterval) -> Void)?
 // What the windowed STT showed in an alert. With no window it is kept as the last problem, which `stt-cli status` prints,
 // and written to standard error (Console, when started by launchd).
 @MainActor var lastProblem: (time: Date, text: String)?
+@MainActor var earlierProblems: [(time: Date, text: String)] = []   // the nine before it, the newest first
 
 @MainActor func report(_ title: String, _ details: String) {
     let text = details.isEmpty ? title : "\(title): \(details)"
+    if let was = lastProblem { earlierProblems = Array(([was] + earlierProblems).prefix(9)) }
     lastProblem = (Date(), text)
     FileHandle.standardError.write(Data("STT: \(text)\n".utf8))
 }

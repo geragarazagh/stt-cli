@@ -611,7 +611,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         toRescue = History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         if !toRescue.isEmpty {
             report("\(toRescue.count == 1 ? "A dictation was" : "\(toRescue.count) dictations were") cut off when STT last ended",
-                   "the sound is in Recently Deleted: \(cliName) history deleted, then history recover ID and history again ID")
+                   "\(toRescue.count == 1 ? "its text is" : "their texts are") made as soon as a model is loaded, and then in \(cliName) history; until then the sound is in \(cliName) history deleted")
         }
         applyLanguage()
         if let m = current { load(m) }
@@ -849,7 +849,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             "modelLoading": loading,
         ]
         if let m = downloading { d["downloading"] = m.id; d["downloadProgress"] = (progress * 100).rounded() / 100 }
-        if let p = lastProblem { d["lastProblem"] = p.text; d["lastProblemAt"] = ISO8601DateFormatter().string(from: p.time) }
+        if let lastText { d["lastDictation"] = lastText }
+        let time = ISO8601DateFormatter()
+        if let p = lastProblem { d["lastProblem"] = p.text; d["lastProblemAt"] = time.string(from: p.time) }
+        if !earlierProblems.isEmpty { d["earlierProblems"] = earlierProblems.map { "\(time.string(from: $0.time)) \($0.text)" } }
         guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
     }
@@ -1067,6 +1070,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case .authorized: break
         case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { _ in }; return
         default:
+            refused()
             report("STT has no access to the microphone", "System Settings > Privacy & Security > Microphone")
             return
         }
@@ -1099,6 +1103,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             if let l { tellRecording(l) }
         } catch {
             soundBack()
+            refused()
             report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
         }
     }
@@ -1292,6 +1297,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     self.handOut("", to: waiters)
                     // The words are not lost with the reading: the sound waits in Recently Deleted.
                     if secret { saved?.discard() } else { History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)) }
+                    if !self.recording { NSSound.beep() }   // not into the next one
                     report(L("Transcription failed"), "\(error)")
                 }
             }
@@ -1364,6 +1370,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let p = NSWorkspace.shared.frontmostApplication?.processIdentifier
         return p == ProcessInfo.processInfo.processIdentifier ? nil : p
     }
+    var lastText: String?   // where the last dictation's text went, for `status`: nothing on the screen says it
     @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
         // Ended by itself, at the longest a recording may be: nobody asked for it here. The history has it, or the clipboard.

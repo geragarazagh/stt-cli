@@ -843,6 +843,7 @@ func keepWord(_ k: Keep) -> String {
             let v = state[k]!
             // A real yes or no: a number of 0 or 1 (a download's progress) passes for a Bool too.
             let yesNo = CFGetTypeID(v as CFTypeRef) == CFBooleanGetTypeID()
+            if let list = v as? [String] { print("\(k):"); list.forEach { print("  \(printable($0))") }; continue }
             print("\(k): " + (yesNo ? (v as? Bool == true ? "yes" : "no") : printable("\(v)")))
         }
     }
