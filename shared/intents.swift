@@ -1,4 +1,4 @@
-// Shortcuts actions: Record, Start Recording, Stop Recording, Transcribe File.
+// Shortcuts actions: Record, Start Recording, Stop Recording, Transcribe File, Get Last Dictation.
 // - Record is a press of STT's key: it starts a recording, or stops the one going and gives its text.
 // - Start and Stop act exactly as the app's key does: the same recording, paste and clipboard, the same switches. Stop
 //   also hands the text to the shortcut, so it can go on to other actions.
@@ -64,6 +64,18 @@ struct StopRecording: AppIntent {
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let app = host else { return .result(value: "") }
         return .result(value: await app.stopFromOutside())
+    }
+}
+
+// The way back to a text that landed in the wrong window or whose place on the clipboard was taken; with a key of its own in
+// Shortcuts it needs no setting here.
+struct LastDictation: AppIntent {
+    static let title: LocalizedStringResource = "Get Last Dictation"
+    static let description = IntentDescription("Gives the text of the newest dictation in the history.")
+    static let openAppWhenRun = false
+
+    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        .result(value: History.shared.all().first { !($0.text ?? "").isEmpty }?.text ?? "")
     }
 }
 
