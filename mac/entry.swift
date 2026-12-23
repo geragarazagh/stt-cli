@@ -1311,7 +1311,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
     // `into`: the app in front when the recording ended. Another one is there now: the person went on to something else while
     // the text was being made, and ⌘V would land in it, so the text waits on the clipboard, whatever Copy Text says.
-    static var front: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    // STT itself in front (ended with its window's button) names no place: the text goes into the app the person clicks next.
+    static var front: pid_t? {
+        let p = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return p == ProcessInfo.processInfo.processIdentifier ? nil : p
+    }
     @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
         if secret || IsSecureEventInputEnabled() {
