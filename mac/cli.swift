@@ -922,7 +922,8 @@ func keepWord(_ k: Keep) -> String {
         say(["history"] + tail)
     case "text"?:
         guard tail.count == 3 else { fail(usage) }
-        say(["history", "text", tail[1], tail[2]])
+        let (r, _) = one(tail[1])
+        change(["history", "text", tail[1], tail[2]], from: r?.text)
     case "again"?:
         guard tail.count == 2 || tail.count == 3 else { fail(usage) }
         again(tail[1], tail.count == 3 ? tail[2] : nil)
@@ -935,9 +936,8 @@ func keepWord(_ k: Keep) -> String {
 // for the person's dictation); the app then puts the text and the model into the record.
 @MainActor private func again(_ id: String, _ modelName: String?) -> Never {
     guard appState() != nil else { fail("STT is not running: \(cliName) start") }
-    let want = id.uppercased()
-    let hits = (History.shared.all() + History.shared.trash()).filter { $0.id?.uuidString.hasPrefix(want) == true }
-    guard want.count >= 8, hits.count == 1, let r = hits.first else { fail(hits.count > 1 ? "More than one recording starts with \(id)." : "No recording \(id).") }
+    let (found, several) = one(id)
+    guard let r = found else { fail(several ? "More than one recording starts with \(id)." : "No recording \(id).") }
     guard let audio = r.audioURL else { fail("Recording \(id) has no audio on this Mac.") }
     let m: ASRModel
     if let modelName {

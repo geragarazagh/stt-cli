@@ -1005,7 +1005,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             guard id.count >= 8 else { return ([], "Too short an id: \(raw) (8 characters at least).") }
             let hits = everything.filter { $0.id?.uuidString.hasPrefix(id) == true }
             guard hits.count == 1 else { return ([], hits.isEmpty ? "No recording \(raw)." : "More than one recording starts with \(raw).") }
-            found.append(hits[0])
+            if !found.contains(hits[0]) { found.append(hits[0]) }   // named twice, counted once
         }
         return (found, nil)
     }
@@ -1021,10 +1021,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if let problem { return problem }
         switch verb {
         case "delete":
-            History.shared.delete(rs.filter { $0.removed == nil })
-            return "ok Moved to Recently Deleted: \(rs.count)"
+            let here = rs.filter { $0.removed == nil }
+            guard History.shared.delete(here) else { return "The history could not be written: nothing was deleted." }
+            return "ok Moved to Recently Deleted: \(here.count)" + (here.count < rs.count ? " (\(rs.count - here.count) already there)" : "")
         case "recover":
-            History.shared.recover(rs)
+            let gone = rs.filter { $0.removed != nil }   // one in the list keeps its own period
+            guard History.shared.recover(gone) else { return "The history could not be written: nothing was recovered." }
+            if gone.count < rs.count { return "ok Recovered: \(gone.count) (\(rs.count - gone.count) not in Recently Deleted)" }
             let silent = rs.filter(\.notTranscribed)
             return "ok Recovered: \(rs.count)" + (silent.isEmpty ? "" : silent.map { "; not transcribed yet: \(cliName) history again \($0.id?.uuidString ?? "")" }.joined())
         case "erase":
@@ -1036,16 +1039,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             return "ok Deleted forever: \(rs.count)"
         case "text" where args.count == 2:
             guard args[1].unicodeScalars.count <= 100_000 else { return "Longer than 100 000 characters." }
-            History.shared.edit(rs[0], text: args[1])
+            guard History.shared.edit(rs[0], text: args[1]) else { return "The history could not be written: the text is as it was." }
             return "ok Text changed."
         case "again" where args.count == 3:
             // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the
             // record takes the text and the model, as the window's again() does.
             guard let m = modelNamed( args[1]) else { return "No model «\(args[1])»." }
-            let r = rs[0]
-            let hand = r.edited   // when the person last had it in hand, a recovery included: its period counts from that
-            History.shared.edit(r, text: args[2]); r.model = m.id; r.edited = hand
-            try? r.managedObjectContext?.save()
+            guard History.shared.reread(rs[0], text: args[2], model: m.id) else { return "The history could not be written: the text is as it was." }
             return "ok Transcribed again with \(m.title)."
         default:
             return "Unknown command."
@@ -1387,6 +1387,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
         let elsewhere = into != nil && Self.front != into || IsSecureEventInputEnabled()
         let paste = pasteboard == .general && isOn("paste", true) && !elsewhere
+        // Neither pasted nor in the history: the one place left.
+        let copy = isOn("copyText", true) || elsewhere && isOn("paste", true) || History.shared.keep == .never && !paste
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
             restore = nil
