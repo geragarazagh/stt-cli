@@ -27,6 +27,14 @@ MainActor.assumeIsolated { check("pair with C1 written", Store.valid([["x", "a\u
 MainActor.assumeIsolated { check("pair with LRM heard", Store.valid([["a\u{200E}b", "x"]], "replacements"), false) }
 MainActor.assumeIsolated { check("pair of three", Store.valid([["a", "b", "c"]], "replacements"), false) }
 MainActor.assumeIsolated { check("2001 words", Store.valid(Array(repeating: "a", count: 2001), "words"), false) }
+// A new Mac's own additions go onto the dictionary of the others, and take nothing of it away (2026-12-23).
+MainActor.assumeIsolated {
+    let w = Store.joined(presetWords + ["Samar"], onto: ["ватага", "GitHub"], "words") as? [String]
+    check("a word added on a new Mac", w == ["ватага", "GitHub", "Samar"], true)
+    let here = presetPairs.map { [$0.heard, $0.written] } + [["клад", "Claude"], ["Хитхаб", "GitHub"]]
+    let p = Store.joined(here, onto: [["хитхаб", "Github"], ["лосия", "LaCie"]], "replacements") as? [[String]]
+    check("pairs added on a new Mac", p == [["Хитхаб", "GitHub"], ["лосия", "LaCie"], ["клад", "Claude"]], true)
+}
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 
 SWIFT

@@ -9,6 +9,9 @@
 //   was removed (Automatic language). A device takes iCloud's record when it is newer than its own last edit and sends
 //   its own when that is newer. A value set in 0.5 has no edit time: the dictionary's is its last edit (0.5 kept it), the
 //   others count as older than any edit, so a Mac updated from 0.5 joins what the person's other devices have.
+// - A Mac that has never met iCloud's record of the dictionary adds to it instead: before the first download, or offline, its
+//   list is the built-in one, and a word added there was «later» than the whole dictionary of the other Macs and took its
+//   place on all of them (2026-12-23).
 // - Values from iCloud are checked for type and size before use: they come from the person's own devices, but one built
 //   by somebody else from this source can write anything under the same team's store only if signed by this team, and a
 //   broken value should cost nothing either way.
@@ -30,6 +33,7 @@ import Security
 
     private let d = UserDefaults.standard
     private var cloud: NSUbiquitousKeyValueStore?
+    private let metKey = "syncMet"   // nosemgrep (the name of a settings key, not a secret). synced keys whose record this Mac has seen in iCloud
     private let timesKey = "syncTimes"   // nosemgrep (the name of a settings key, not a secret). when this device last edited, or took from iCloud, each synced key
 
     func object(_ key: String) -> Any? { d.object(forKey: key) }
@@ -53,6 +57,10 @@ import Security
             MainActor.assumeIsolated { self.merge(keys.map(Set.init) ?? Store.synced) }
         }
         c.synchronize()
+        // A Mac with an older version's times or dictionary has long been a part of this: for it the later edit wins, as ever.
+        if d.object(forKey: metKey) == nil {
+            d.set(!times.isEmpty || Store.synced.contains { d.object(forKey: $0) != nil } ? Array(Store.synced) : [], forKey: metKey)
+        }
         // A value from 0.5 gets its edit time written down before anything is taken from iCloud: the dictionary's comes from
         // dictionaryChanged, which the merge itself may replace with another device's (security review 2026-11-11).
         for key in Store.synced where times[key] == nil { if let t = localTime(key) { setTime(t, key) } }
@@ -85,6 +93,16 @@ import Security
                 if let mine { setTime(mine, key); send(key, mine) }   // the first device to have it
                 continue
             }
+            let met = d.stringArray(forKey: metKey) ?? []
+            if !met.contains(key) {
+                d.set(met + [key], forKey: metKey)
+                if let mine, mine > t, let theirs = record["v"], Store.valid(theirs, key), let here = d.object(forKey: key),
+                   let both = Store.joined(here, onto: theirs, key), Store.valid(both, key) {
+                    set(both, key)
+                    taken.append(key)
+                    continue
+                }
+            }
             // Edited here later than iCloud's (offline, or a 0.5 dictionary edited after another device's): this one goes.
             if let mine, mine > t { setTime(mine, key); send(key, mine); continue }
             if times[key] == t { continue }
@@ -105,6 +123,25 @@ import Security
         if let v = d.object(forKey: key) { record["v"] = v }
         cloud.set(record, forKey: key)
         cloud.synchronize()
+    }
+
+    // What a person changed on a Mac that knew only the built-in lists, put onto the dictionary their other Macs have: a new
+    // word goes last, a pair written otherwise here is changed. nil: not a list, or nothing to add.
+    static func joined(_ here: Any, onto theirs: Any, _ key: String) -> Any? {
+        switch key {
+        case "words":
+            guard let here = here as? [String], let theirs = theirs as? [String] else { return nil }
+            let known = Set((theirs + presetWords).map { $0.lowercased() })
+            return theirs + here.filter { !known.contains($0.lowercased()) }
+        case "replacements":
+            guard let here = here as? [[String]], var all = theirs as? [[String]] else { return nil }
+            let builtIn = Set(presetPairs.map { [$0.heard, $0.written] })
+            for p in here where p.count == 2 && !builtIn.contains(p) {
+                if let i = all.firstIndex(where: { $0.first?.lowercased() == p[0].lowercased() }) { all[i] = p } else { all.append(p) }
+            }
+            return all
+        default: return nil
+        }
     }
 
     private static func same(_ a: Any?, _ b: Any?) -> Bool {
