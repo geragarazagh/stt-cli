@@ -1418,6 +1418,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
         lastText = paste && AXIsProcessTrusted() ? "pasted" : (copy || paste ? "on the clipboard" : "in the history only")
             + (into != nil && Self.front != into ? " (another app had come to the front)" : elsewhere ? " (a password field was active by then)" : "")
+        // It is not where the person looks for it, and nothing shows that: one quiet sound, ⌘V brings it. Not into the next recording.
+        if elsewhere, isOn("paste", true), !recording { NSSound(named: "Tink")?.play() }
         guard paste else { return true }
         guard AXIsProcessTrusted() else {
             report("The text is on the clipboard", "pasting it needs Accessibility: System Settings > Privacy & Security > Accessibility")
