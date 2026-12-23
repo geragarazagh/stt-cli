@@ -19,7 +19,7 @@ Offline macOS dictation in plain Swift (AppKit, Core Data, `transcribe.cpp`) wit
 
 - `./build` — ad-hoc signed `STT.app` (`-target arm64-apple-macos13.0`, LSUIElement). Full Xcode for Shortcuts metadata and `Assets.car` (required when `SIGN_ID` is set); a CLT-only ad hoc build was not tried. `VERSION=… FEED=… ./build` only for a local update test.
 - `TEST=1 ./build` — isolated `STT Test.app` (`com.geragaraza.stt.test`): own defaults, socket, folder. Delete it before a release (`signing/release` takes the first `*.app`). Started from an agent's shell it crashes on the microphone request at model load (TCC: the responsible program lacks the usage string); test the settings and history commands with no model chosen, or start it with `open`.
-- `tests/unfinished`, `tests/socket-deadline`, `tests/synced-dictionary` — unit tests (need no app). `tests/dictionary-command "STT Test.app"` — end-to-end against a running test copy.
+- `tests/unfinished`, `tests/socket-deadline`, `tests/synced-dictionary` — unit tests (need no app).
 - `tests/marks`, `tests/ambo RECORDING`, `tests/ambo-mac RECORDING.wav` — the marks (no app); a phone's and the Mac's dictation for Ambo on the running test copy, which takes the recording for its microphone (`TESTCOPY`, compiled only with `TEST=1`). They need `SIGN_ID` and must not run at the same time.
 - Release: `~/.local/share/signing/release .` (Developer ID, notarised DMG, `appcast.xml` for `releases/latest/download/appcast.xml` of this repo). `STT.provisionprofile` (out of git) must lie beside `build` for the iCloud entitlement.
 
