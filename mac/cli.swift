@@ -355,7 +355,7 @@ private func isRunning() -> Bool {
 }
 
 private func toggle() -> Never {
-    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    switch microphoneAccess() {
     case .authorized: break
     case .notDetermined:
         let done = DispatchSemaphore(value: 0)

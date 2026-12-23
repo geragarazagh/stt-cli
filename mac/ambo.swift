@@ -20,6 +20,8 @@
 //             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}
 //             {"is":"more","id":"…","from":n}: sound from sample n is wanted (a connection made anew, a gap)
 // `id` is only on what came from a phone.
+//
+// The same file in both editions of STT (geragarazagh/stt and stt-cli), as shared/marks.swift and shared/engine.swift: change both.
 
 import AppKit
 import AVFoundation
@@ -205,15 +207,59 @@ extension App {
     func startForAmbo(_ l: AmboLink) -> String? {
         if recording || stopping { return "busy" }
         guard current != nil else { return "no model" }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            pressed()   // asks for it, or says it in `status`
-            return "no microphone"
+        guard microphoneAccess() == .authorized else {
+            pressed()   // asks for it, or says it in an alert or in `status`
+            guard alerts else { return "no microphone" }
+            l.say(["is": "cancelled"])   // one alert is enough
+            return nil
         }
         pressed(for: l)
         return recording ? nil : "not recording"
     }
 
     func nextNumber() -> Int { numbers += 1; return numbers }
+
+    // MARK: a recording shown in Ambo
+
+    // Ambo shows the recording: that it runs, since when, and how loud every 50 ms of it was. `level` alone is what an
+    // older Ambo reads.
+    func tellRecording(_ l: AmboLink) {
+        l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt)])
+        amboTimer?.invalidate()
+        var said = 0
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self, weak l] t in
+            MainActor.assumeIsolated {
+                guard let self, let l, self.recording, self.link === l else { t.invalidate(); return }
+                let more = self.recorder.levels(from: said)
+                guard let last = more.last else { return }
+                l.say(["is": "level", "level": Self.short(last), "at": said, "levels": more.map(Self.short)])
+                said += more.count
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        amboTimer = t
+    }
+    private static func short(_ x: Float) -> Double { (Double(x) * 100).rounded() / 100 }
+
+    // The words go where the person is when they end it, as a paste does: begun in Ambo and ended in Safari, they are
+    // pasted there; begun in Safari and ended in Ambo, they are Ambo's.
+    func finishByKey() {
+        if let a = takingAmbo { if link !== a { follow(into: a) } }
+        else if let l = link {
+            link = nil
+            l.say(["is": "cancelled", "elsewhere": true])
+            let n = recordingNumber, second = self.second
+            second.queue.async { second.forgetAhead(n) }
+            secondDone()
+        }
+        finish()
+    }
+    // A recording that runs goes on as Ambo's: its chat shows it from here.
+    func follow(into l: AmboLink) {
+        link = l
+        readySecond()
+        tellRecording(l)
+    }
 
     // MARK: the second reading
 
@@ -229,7 +275,6 @@ extension App {
         second.queue.async {
             do { try second.load(path: m.path.path) } catch { DispatchQueue.main.async { self.secondLoaded = false } }
         }
-        passWords()
     }
 
     func secondDone() {
@@ -265,7 +310,7 @@ extension App {
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
     func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, saved: Unfinished? = nil, waiters: [(String) -> Void] = []) {
-        working += 1; dictating += 1
+        readingBegan()
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
@@ -279,9 +324,8 @@ extension App {
             secondDone()
             var d: [String: Any] = id.map { ["id": $0] } ?? [:]
             if let failure {
-                report(L("Transcription failed"), "\(failure)")
-                History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: model, language: language))   // the words are not lost with the reading
-                working -= 1; dictating -= 1
+                notRead(pcm, m, language, saved: saved, failure)
+                readingEnded(nil)
                 d["is"] = "failed"; d["why"] = "\(failure)"
             } else {
                 if id == nil { copyOut(text) }   // said at this Mac; what a phone said stays off its clipboard
@@ -291,7 +335,7 @@ extension App {
                 if text.isEmpty, pcm.count >= 5 * 16000 { noSpeech(pcm, m, language) }
                 History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
                     if r != nil || text.isEmpty || History.shared.keep == .never { saved?.discard() }
-                    self.working -= 1; self.dictating -= 1
+                    self.readingEnded(r)
                 }
             }
             handOut(text, to: waiters)

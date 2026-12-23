@@ -72,7 +72,7 @@ done
 # Whole module, with the constant values Xcode's App Intents step reads (the Shortcuts actions of intents.swift).
 sources=(shared/*.swift mac/{entry,access,ambo,call,keys,media,updates,cli,order}.swift vendor/*.swift)
 echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppShortcutProviding","AppShortcutsProvider","AnyResolverProviding","AppIntentsPackage","DynamicOptionsProvider"]' > $tmp/protocols.json
-swiftc -O -wmo -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
+swiftc -O -wmo ${TEST:+-DTESTCOPY} -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
   -emit-const-values-path $tmp/STT.swiftconstvalues -Xfrontend -const-gather-protocols-file -Xfrontend $tmp/protocols.json \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks -lc++ -lz -framework Accelerate -framework Metal -framework MetalKit \
   -o "$app/Contents/MacOS/STT" $sources 2>&1 | grep -E "error" || true

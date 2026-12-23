@@ -1,0 +1,84 @@
+#!/bin/zsh
+# A dictation at the Mac for Ambo (mac/ambo.swift), whole, on the real app, engine and models: a stand-in for Ambo presses
+# its microphone button, a recording is the test copy's microphone (entry.swift, TESTCOPY), nothing shows and nothing is
+# pasted (a pasteboard of its own). Begun and ended by the button; cancelled; begun by the button and ended by the key in
+# another app; begun there and gone over to Ambo; Ambo gone and back under it.
+#   TEST=1 ./build && SIGN_ID="Developer ID Application: …" tests/ambo-mac RECORDING.wav [SECONDS]   (16 kHz mono)
+set -e
+cd "${0:A:h}/.."
+file=${1:?recording}; id=com.geragaraza.stt.test; app="$PWD/STT Test.app/Contents/MacOS/STT"
+tmp=$(mktemp -d); trap 'pkill -f "STT Test.app/Contents/MacOS/STT" || true; defaults delete $id testSound || true; rm -rf $tmp' EXIT
+support="$HOME/Library/Application Support/STT Test"; mkdir -p "$support/models"
+for m in "$HOME/Library/Application Support/STT/models"/*.gguf(N) ~/.local/share/dictation-testset/models/{parakeet-ultra-Q8_0,thewhisper-large-v3-turbo-1119-Q8_0}.gguf(N); do ln -sf "$m" "$support/models/${m:t}"; done
+defaults write $id model thewhisper-large-v3-turbo; defaults write $id testAsksNothing -bool true; defaults write $id launched -bool true
+# Keys nobody presses, the cancel key too: with the real STT's own, its ⌘Esc would mean this recording (order.swift).
+defaults write $id key -int 80; defaults write $id mods -int 6912; defaults write $id cancelKey -int 90; defaults write $id cancelMods -int 6912
+defaults write $id historyKeep never; defaults write $id testSound "${file:A}"
+cat > $tmp/c.swift <<'S'
+import Foundation
+setbuf(stdout, nil); signal(SIGPIPE, SIG_IGN)
+let toggle = CommandLine.arguments[1], long = Double(CommandLine.arguments[2])!
+var dir = [CChar](repeating: 0, count: 1024); confstr(_CS_DARWIN_USER_TEMP_DIR, &dir, 1024)
+var fails = 0
+func ok(_ b: Bool, _ s: String) { print(b ? "ok   " : "FAIL ", s); if !b { fails += 1 } }
+final class Ambo {
+    var fd: Int32 = -1, h: UnsafeMutablePointer<FILE>!
+    init() {
+        for _ in 0..<100 {
+            fd = socket(AF_UNIX, SOCK_STREAM, 0); var s = sockaddr_un(); s.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &s.sun_path) { d in for (i, b) in (String(cString: dir) + "com.geragaraza.stt.test.sock").utf8.enumerated() { d[i] = b } }
+            if withUnsafePointer(to: &s, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }) == 0 { break }
+            Darwin.close(fd); fd = -1; usleep(100_000)
+        }
+        guard fd >= 0 else { print("FAIL no connection"); exit(1) }
+        // Read as it comes, as Ambo does: STT lets go of one that does not read for 5 s.
+        h = fdopen(fd, "r"); let h = self.h!
+        Thread.detachNewThread { [self] in
+            var l: UnsafeMutablePointer<CChar>?, n = 0
+            while getline(&l, &n, h) > 0 {
+                guard let d = (try? JSONSerialization.jsonObject(with: Data(String(cString: l!).utf8))) as? [String: Any] else { continue }
+                c.lock(); came.append(d); c.signal(); c.unlock()
+            }
+        }
+    }
+    let c = NSCondition(); var came: [[String: Any]] = []
+    func say(_ d: [String: Any]) { var b = try! JSONSerialization.data(withJSONObject: d); b.append(10); _ = b.withUnsafeBytes { write(fd, $0.baseAddress!, b.count) } }
+    var levels: [Double] = [], gap = false, readies = true
+    /// The next message that is no level; the levels are counted on the way.
+    func hear() -> [String: Any] {
+        while true {
+            c.lock(); let end = Date().addingTimeInterval(20)
+            while came.isEmpty { if !c.wait(until: end) { c.unlock(); return ["is": "nothing"] } }
+            let d = came.removeFirst(); c.unlock()
+            if d["is"] as? String == "ready", !readies { continue }
+            guard d["is"] as? String == "level" else { return d }
+            if d["at"] as? Int != levels.count { gap = true }
+            levels += d["levels"] as? [Double] ?? []
+        }
+    }
+    func wait(_ what: String) -> [String: Any] { let d = hear(); ok(d["is"] as? String == what, "\(what)\(d["is"] as? String == what ? "" : ", came: \(d)")"); return d }
+    func close() { shutdown(fd, SHUT_RDWR) }
+}
+func key() { let p = Process(); p.executableURL = URL(fileURLWithPath: toggle); p.arguments = ["--toggle"]; try! p.run(); p.waitUntilExit(); ok(p.terminationStatus == 0, "the key") }
+var a = Ambo()
+while a.hear()["model"] as? Bool != true {}
+a.say(["do": "takes", "on": true]); sleep(3); a.readies = false   // the model loads; said again when it has
+print("· the button"); a.say(["do": "start"]); _ = a.wait("recording"); usleep(UInt32(long * 1e6)); a.say(["do": "stop"]); let t = Date()
+_ = a.wait("reading"); var d = a.wait("text")
+print(String(format: "     %.0f s of speech, the text %.2f s after its end", long, Date().timeIntervalSince(t)))
+ok(!a.gap && abs(Double(a.levels.count) / 20 - long) < 0.5 && a.levels.max()! > 0.3, "\(a.levels.count) levels, none missed")
+ok((d["text"] as? String ?? "").count > Int(long) * 5, "the text is whole"); print("    ", d["text"] ?? ""); print("     MARKED", d["marked"] ?? "")
+print("· cancelled"); a.levels = []; a.say(["do": "start"]); _ = a.wait("recording"); sleep(2); a.say(["do": "cancel"]); _ = a.wait("cancelled")
+print("· ended by the key in another app"); a.levels = []; a.say(["do": "start"]); _ = a.wait("recording"); sleep(5); key()
+d = a.wait("cancelled"); ok(d["elsewhere"] as? Bool == true, "elsewhere"); sleep(3)
+print("· begun in another app, the person comes to Ambo"); a.say(["do": "takes", "on": false]); usleep(200_000); key(); sleep(3)
+a.levels = []; a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 2.5, "since its beginning")
+sleep(2)
+print("· Ambo gone and back"); a.close(); sleep(1); a = Ambo(); _ = a.wait("ready"); a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 5, "still the same recording")
+sleep(1); a.say(["do": "stop"]); _ = a.wait("reading"); d = a.wait("text"); ok(!(d["text"] as? String ?? "").isEmpty, "\(d["text"] ?? "")")
+print(fails, "failed"); exit(fails == 0 ? 0 : 1)
+S
+swiftc -O -o $tmp/c $tmp/c.swift 2>&1 | grep error: && exit 1
+codesign -f -s "${SIGN_ID:?}" --identifier com.geragaraza.ambo.test $tmp/c 2>/dev/null
+open -g -n "$PWD/STT Test.app" --args --background --pasteboard sttTest
+$tmp/c "$app" ${2:-35}

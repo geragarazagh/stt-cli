@@ -25,6 +25,16 @@ import UniformTypeIdentifiers
 
 // MARK: microphone
 
+// Whether STT may use the microphone. The test copy (TEST=1 ./build, the flag TESTCOPY) can be given a recording for one,
+// `defaults write com.geragaraza.stt.test testSound FILE` (16 kHz mono wav), so that a dictation is tested whole with nobody
+// speaking and no permission asked (tests/ambo-mac). None of it is compiled into the real app.
+func microphoneAccess() -> AVAuthorizationStatus {
+    #if TESTCOPY
+    if UserDefaults.standard.string(forKey: "testSound") != nil { return .authorized }
+    #endif
+    return AVCaptureDevice.authorizationStatus(for: .audio)
+}
+
 // A new engine for every recording: it picks up whatever input device is the system default right now.
 // During a call the other side is recorded too (call.swift): from the start when a call is on, or from the moment one
 // starts. A call that starts mid-recording reconfigures the microphone and stops the engine; it is started again and the
@@ -47,9 +57,33 @@ final class Recorder {
         lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
         otherRefused = 0; otherAgain = 0; lostSince = nil
         started = Date(); startedUp = ProcessInfo.processInfo.systemUptime
+        #if TESTCOPY
+        if let f = UserDefaults.standard.string(forKey: "testSound") { try play(f); return }
+        #endif
         try open()
         listenForCalls()
     }
+
+    #if TESTCOPY
+    // The file at the pace it was spoken, silence after its end.
+    private func play(_ path: String) throws {
+        let f = try AVAudioFile(forReading: URL(fileURLWithPath: path)), t0 = startedUp
+        guard f.processingFormat.sampleRate == 16000, let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) else { throw CocoaError(.fileReadCorruptFile) }
+        try f.read(into: b)
+        let all = Array(UnsafeBufferPointer(start: b.floatChannelData?[0], count: Int(b.frameLength)))
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let due = Int((ProcessInfo.processInfo.systemUptime - t0) * 16000)
+            self.lock.lock(); defer { self.lock.unlock() }
+            let n = self.samples.count
+            guard due > n else { return }
+            if n < all.count { self.samples += all[n..<min(due, all.count)] }
+            if due > self.samples.count { self.samples += [Float](repeating: 0, count: due - self.samples.count) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watch = t
+    }
+    #endif
 
     private func open() throws {
         let noInput = NSError(domain: "STT", code: 1, userInfo: [NSLocalizedDescriptionKey: L("No microphone is connected.")])
@@ -497,7 +531,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var secondLoaded = false, secondIdle: DispatchWorkItem?
     var ambo: AmboLink?     // connected
     weak var link: AmboLink?   // the one this recording is for; nil: the text is pasted
-    var levelTimer: Timer?
+    var amboTimer: Timer?   // says how loud it is
     var numbers = 0         // recordings are numbered for reading ahead
     let control = Control()
     let recorder = Recorder()
@@ -520,6 +554,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var current: ASRModel? {
         models.first { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }
     }
+
+    // What ambo.swift, the same file in both editions, asks of the app.
+    func readingBegan() { working += 1; dictating += 1 }
+    func readingEnded(_ r: Recording?) { working -= 1; dictating -= 1 }
+    // The words are not lost with the reading: the sound waits in Recently Deleted.
+    func notRead(_ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?, _ error: Error) {
+        report(L("Transcription failed"), "\(error)")
+        History.shared.settle(saved, pcm, kept: History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language))
+    }
+    let alerts = false   // what goes wrong is in `status`: Ambo says it
 
     // Nothing is recorded, transcribed or downloaded: the moment a silent update may restart STT.
     var idle: Bool { !recording && !stopping && working == 0 && downloading == nil && !loading && restore == nil && ambo?.receiving != true }
@@ -774,7 +818,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // What only the running app knows, for `stt-cli status`: one line of JSON.
     func state() -> String {
         let mic: String
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch microphoneAccess() {
         case .authorized: mic = "granted"
         case .notDetermined: mic = "not asked"
         default: mic = "denied"
@@ -888,6 +932,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             return "\(m.title): \(error.localizedDescription)"
         }
         applyLanguage()
+        ambo?.ready()   // the model in use may be the one that went
         return "ok deleted: \(m.title.lowercased())"
     }
 
@@ -996,7 +1041,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if recording { finishByKey(); return }
         if stopping || starting { return }   // asking what plays runs the run loop, and a second press came in under the first
         guard current != nil else { report("No model", "choose one of \(cliName) models"); return }
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch microphoneAccess() {
         case .authorized: break
         case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { _ in }; return
         default:
@@ -1048,46 +1093,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
-    // Ambo shows the recording: that it runs, since when, and how loud every 50 ms of it was. `level` alone is what an
-    // older Ambo reads.
-    func tellRecording(_ l: AmboLink) {
-        l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt)])
-        levelTimer?.invalidate()
-        var said = 0
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self, weak l] t in
-            MainActor.assumeIsolated {
-                guard let self, let l, self.recording, self.link === l else { t.invalidate(); return }
-                let more = self.recorder.levels(from: said)
-                guard let last = more.last else { return }
-                l.say(["is": "level", "level": Self.short(last), "at": said, "levels": more.map(Self.short)])
-                said += more.count
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        levelTimer = t
-    }
-    private static func short(_ x: Float) -> Double { (Double(x) * 100).rounded() / 100 }
-
-    // The words go where the person is when they end it, as a paste does: begun in Ambo and ended in Safari, they are
-    // pasted there; begun in Safari and ended in Ambo, they are Ambo's.
-    private func finishByKey() {
-        if let a = takingAmbo { if link !== a { follow(into: a) } }
-        else if let l = link {
-            link = nil
-            l.say(["is": "cancelled", "elsewhere": true])
-            let n = recordingNumber, second = self.second
-            second.queue.async { second.forgetAhead(n) }
-            secondDone()
-        }
-        finish()
-    }
-    // A recording that runs goes on as Ambo's: its chat shows it from here.
-    func follow(into l: AmboLink) {
-        link = l
-        readySecond()
-        tellRecording(l)
-    }
-
     var silenceTimer: Timer?, startedAt = Date()
     private func checkMicrophone() {
         guard recording else { silenceTimer?.invalidate(); return }
@@ -1262,7 +1267,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func startFromOutside() -> LocalizedStringResource? {
         if recording || stopping { return nil }
         guard current != nil else { return "No model chosen" }
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return "STT has no access to the microphone." }
+        guard microphoneAccess() == .authorized else { return "STT has no access to the microphone." }
         pressed()
         return recording ? nil : "Recording failed"
     }
