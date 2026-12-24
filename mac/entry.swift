@@ -330,8 +330,9 @@ func notBluetooth() -> AudioDeviceID? {
 // MARK: hot key
 
 // A session event tap, the way Handy does it. It runs ahead of macOS's own shortcuts: Option-Command-Space belongs
-// to macOS by default and RegisterEventHotKey never hears it, while the tap takes it with nothing switched off in
-// System Settings. It needs Accessibility, which pasting needs anyway. Without it the Carbon key of Keys (keys.swift) still works.
+// to macOS by default, and on macOS 26 RegisterEventHotKey never heard it (2026-11-05; on 27.2 it does, 2026-12-24), while the tap takes
+// it with nothing switched off in System Settings. It needs Accessibility, which pasting needs anyway. Without it, and over a password
+// field, where macOS gives a tap no key, the Carbon keys of Keys (keys.swift) stand in.
 //
 // Runs on its own dedicated background Thread + CFRunLoop so main-thread work (SwiftUI layout, audio/model startup,
 // modal alerts) never stalls system-wide typing or triggers macOS tapDisabledByTimeout (stress matrix #13).
@@ -625,6 +626,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         keys = Keys(pressed: { [weak self] in self?.pressed(for: self?.takingAmbo, at: $0) }, released: { [weak self] in self?.released(at: $0) })
         if let p = keys.problem { report(p, "") }
         keys.onChange = { [weak self] in self?.syncTapState() }
+        keys.cancelPressed = { [weak self] in
+            // As the tap asks (KeyTap): with Pixlift recording too, the press belongs to whichever began last.
+            guard let self, self.recording, let c = self.keys?.cancelKey, RecordingOrder.shared.isLatest(key: c.key, mods: c.mods) else { return }
+            self.cancel()
+        }
         RecordingOrder.shared.listen()   // which recording ⌘Esc cancels when Pixlift records too
         Updates.shared.start(idle: { [weak self] in self?.idle ?? true })
         Words.onChange = { [weak self] in self?.passWords() }
@@ -688,6 +694,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         keyTap?.update(state: state)
         // Only the event tap cancels: without it (no Accessibility) STT has no cancel key to tell the others about.
         RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
+        keys.holdCancel(state.isRecording && keyTap != nil ? state.cancelKey : nil)
     }
 
     // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news. AXIsProcessTrusted can go on
@@ -722,7 +729,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             keyTap = tap
             UserDefaults.standard.removeObject(forKey: Access.restarted)
             keys.tapOwnsKeys = true
-            keys.unregister()
             syncTapState()
             watchTrust()
         } else {

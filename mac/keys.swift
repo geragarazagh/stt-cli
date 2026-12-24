@@ -3,8 +3,9 @@
 // `stt-cli key` / `stt-cli cancel-key` instead of the window's key buttons, with the window's own checks.
 //
 // - The key is heard by the session event tap (entry.swift, KeyTap) once Accessibility is granted. Until then a Carbon
-//   RegisterEventHotKey stands in, as in the windowed STT: it needs no permission, but macOS never hands it
-//   Option-Command-Space (stt.md, «Lessons»), so with the default key nothing works before the grant.
+//   RegisterEventHotKey stands in, as in the windowed STT: it needs no permission, but macOS 26 never hands it
+//   Option-Command-Space (stt.md, «Lessons»), so with the default key nothing works there before the grant. It stands in over a
+//   password field too, where the tap is deaf (heard, below).
 // - A key is stored as a virtual key code, a physical key, so it works in every layout; it is named and parsed in the
 //   Latin layout (⌘K, not ⌘Л), as the window showed it.
 
@@ -101,28 +102,34 @@ func usedByApps(_ s: Shortcut) -> Bool {
 }
 
 // Carbon's handler is a C function and can capture nothing.
-private var onHotKey: ((TimeInterval) -> Void)?
-private var onHotKeyUp: ((TimeInterval) -> Void)?
+private var onHotKey: ((UInt32, Bool, TimeInterval, Bool) -> Void)?   // which key, down or up, when, whether Secure Input was on
+private let mainKey: UInt32 = 1, cancelsKey: UInt32 = 2
 
 @MainActor final class Keys {
     var shortcut: Shortcut { didSet { onChange?() } }
     var cancelKey: Shortcut { didSet { onChange?() } }
-    var tapOwnsKeys = false   // the event tap hears the keys (Accessibility granted); the Carbon key is off then
+    var tapOwnsKeys = false   // the event tap hears the keys (Accessibility granted); the Carbon key counts only where it is deaf (heard)
     var onChange: (() -> Void)?
     private var hotKey: EventHotKeyRef?
+    private let pressed: (TimeInterval) -> Void, released: ((TimeInterval) -> Void)?
+    var cancelPressed: (() -> Void)?
 
     init(pressed: @escaping (TimeInterval) -> Void, released: @escaping (TimeInterval) -> Void) {
         let d = UserDefaults.standard
         shortcut = d.object(forKey: "key") == nil ? defaultShortcut : Shortcut(key: d.integer(forKey: "key"), mods: d.integer(forKey: "mods"))
         cancelKey = d.object(forKey: "cancelKey") == nil ? defaultCancel : Shortcut(key: d.integer(forKey: "cancelKey"), mods: d.integer(forKey: "cancelMods"))
-        onHotKey = pressed
-        onHotKeyUp = released
+        self.pressed = pressed; self.released = released
+        onHotKey = { [weak self] which, down, at, secure in MainActor.assumeIsolated { self?.heard(which, down, at, secure: secure) } }
         var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             let at = ProcessInfo.processInfo.systemUptime   // when the key moved: the press may still be starting the recording
-            DispatchQueue.main.async { if pressed { onHotKey?(at) } else { onHotKeyUp?(at) } }
+            let secure = IsSecureEventInputEnabled()
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let which = id.id
+            DispatchQueue.main.async { onHotKey?(which, pressed, at, secure) }
             return noErr
         }, 2, &specs, nil, nil)
         if register(shortcut) != noErr { problem = "The recording key \(title(shortcut)) can’t be used: set another with \(cliName) key." }
@@ -130,10 +137,30 @@ private var onHotKeyUp: ((TimeInterval) -> Void)?
 
     var problem: String?
 
+    // With the event tap at work the Carbon keys stand in for it in one place: while the cursor is in a password field (Secure Input)
+    // macOS gives a tap no key at all, and a dictation could be neither ended nor cancelled there. A registered hot key comes
+    // through (macOS 27.2, 2026-12-24, both keys over a real NSSecureTextField). Everywhere else the tap has taken the press already.
+    private var downHere = false
+    private func heard(_ which: UInt32, _ down: Bool, _ at: TimeInterval, secure: Bool) {
+        guard !tapOwnsKeys || secure || !down && downHere else { return }
+        if which == cancelsKey { if down { cancelPressed?() }; return }
+        downHere = down
+        if down { pressed(at) } else { released?(at) }
+    }
+
+    // While a recording runs, and only beside the tap: without Accessibility there is no cancel key, as before.
+    private var cancelHotKey: EventHotKeyRef?, cancelHeld: Shortcut?
+    func holdCancel(_ s: Shortcut?) {
+        guard s != cancelHeld else { return }
+        if let cancelHotKey { UnregisterEventHotKey(cancelHotKey) }
+        cancelHotKey = nil; cancelHeld = s
+        guard let s else { return }
+        RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x4B45_5931), id: cancelsKey), GetApplicationEventTarget(), 0, &cancelHotKey)
+    }
+
     @discardableResult func register(_ s: Shortcut) -> OSStatus {
         unregister()
-        if tapOwnsKeys { return noErr }
-        let id = EventHotKeyID(signature: OSType(0x4B45_5931), id: 1)
+        let id = EventHotKeyID(signature: OSType(0x4B45_5931), id: mainKey)
         return RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), id, GetApplicationEventTarget(), 0, &hotKey)
     }
 
