@@ -57,12 +57,12 @@ check(read([("Продолжение следует...", false)]), "")
 check(read([("", false), ("Привет, как дела? Всё хорошо, спасибо.", false), ("Привет, как дела? Всё хорошо, спасибо.", false), ("", false)]), "")   // the prompt's own example, said back over noise
 // The voice detector hears a low voice louder; an ordinary one, silence and a few words in a long silence as they are.
 func tone(_ level: Float, _ tenths: Int) -> [Float] { (0..<tenths * 1600).map { $0 % 2 == 0 ? level : -level } }
-check("\(Engine.audible(tone(0.002, 40)).max()! > 0.04)", "true")
-check("\(Engine.audible(tone(0.05, 40)) == tone(0.05, 40))", "true")
-check("\(Engine.audible(tone(0, 40)) == tone(0, 40))", "true")
-check("\(Engine.audible(tone(0.0003, 600) + tone(0.05, 15)).max()! < 0.06)", "true")
-check("\(Engine.audible(tone(0.002, 60) + tone(0.5, 2))[0] > 0.04)", "true")   // a knock hides nothing
-check("\(Engine.audible([0.002]).count)", "1")
+check("\(Engine.audible(tone(0.002, 40))!.max()! > 0.04)", "true")
+check("\(Engine.audible(tone(0.05, 40)) == nil)", "true")
+check("\(Engine.audible(tone(0, 40)) == nil)", "true")
+check("\(Engine.audible(tone(0.0003, 600) + tone(0.05, 15)) == nil)", "true")
+check("\(Engine.audible(tone(0.002, 60) + tone(0.5, 2))![0] > 0.04)", "true")   // a knock hides nothing
+check("\(Engine.audible([0.002])!.count)", "1")
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 SWIFT
 marks=; [ -f shared/marks.swift ] && marks=shared/marks.swift

@@ -381,9 +381,9 @@ final class Engine: @unchecked Sendable {
     // What the voice detector listens to: a low voice made louder. It goes by loudness too, and from a microphone turned low it took
     // whole sentences for silence: 26 of 313 short recordings by strangers (peaks under 0.007), and all of them found once
     // louder, while 300 clips of noise made as loud gave no more speech than before (2026-12-24). The measure is the tenth of a second
-    // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice, and a few words in a long
-    // silence are not blown up with it. The model itself gets the sound as it was: it evens it out.
-    static func audible(_ pcm: [Float]) -> [Float] {
+    // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice. The model itself gets the sound as it was: it evens it out.
+    // nil: loud enough as it is.
+    static func audible(_ pcm: [Float]) -> [Float]? {
         let tenth = 1600
         var loud = stride(from: 0, to: max(1, pcm.count - tenth + 1), by: tenth).map { i -> Float in
             var sum: Float = 0
@@ -391,7 +391,7 @@ final class Engine: @unchecked Sendable {
             return (sum / Float(tenth)).squareRoot()
         }
         loud.sort()
-        guard let level = loud.isEmpty ? nil : loud[loud.count - 1 - min(loud.count / 20, 10)], level > 0, level < 0.01 else { return pcm }
+        guard let level = loud.isEmpty ? nil : loud[loud.count - 1 - min(loud.count / 20, 10)], level > 0, level < 0.01 else { return nil }
         let gain = min(0.05 / level, 100)
         return pcm.map { max(-1, min(1, $0 * gain)) }
     }
@@ -401,7 +401,14 @@ final class Engine: @unchecked Sendable {
         guard !pcm.isEmpty else { return [] }
         guard let vad else { return [(pcm, [(0, 0, pcm.count)])] }
         let rate = 16000, target = 30 * rate, gap = rate * 3 / 10
-        let found = try vad.run(Self.audible(pcm), options: VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)).segments
+        let options = VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)
+        var found = try vad.run(pcm, options: options).segments
+        // Whichever has more speech: a loud word alone in a long silence loses its ends when it is made louder still.
+        if let louder = Self.audible(pcm) {
+            let more = try vad.run(louder, options: options).segments
+            let had = found.reduce(0) { $0 + Int($1.endSample - $1.startSample) }, has = more.reduce(0) { $0 + Int($1.endSample - $1.startSample) }
+            if has > had { found = more }
+        }
         var out: [([Float], [Stretch])] = [], cur: [Float] = [], map: [Stretch] = []
         for s in found {
             let a = max(0, Int(s.startSample)), b = min(pcm.count, Int(s.endSample))
