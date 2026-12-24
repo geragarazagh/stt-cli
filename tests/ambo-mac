@@ -78,7 +78,7 @@ print("· begun again before the last text is there"); a.say(["do": "stop"]); _ 
 var order: [String] = []; while order.count < 3, order.last != "nothing" { order.append(a.hear()["is"] as? String ?? "") }
 ok(order == ["recording", "text", "recording"] || order.prefix(2) == ["text", "recording"], "shown again after the text of the one before: \(order)")   // the second when it was read at once
 sleep(3)
-print("· Ambo gone and back"); a.close(); sleep(1); a = Ambo(); _ = a.wait("ready"); a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 5, "still the same recording")
+print("· Ambo gone and back"); a.close(); sleep(1); a = Ambo(); _ = a.wait("ready"); a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 3.5, "still the same recording")   // 3 s and 1 s of waiting since it began
 sleep(1); a.say(["do": "stop"]); _ = a.wait("reading"); d = a.wait("text"); ok(!(d["text"] as? String ?? "").isEmpty, "\(d["text"] ?? "")")
 print(fails, "failed"); exit(fails == 0 ? 0 : 1)
 S
