@@ -191,11 +191,14 @@ final class Engine: @unchecked Sendable {
             // speech replaces it whatever its length.
             let seconds = Double(piece.count) / 16000, said = forced ?? run.language ?? p.heard
             // Now and then the decoder gives nothing at all for clear speech: ten seconds at the end of a dictation of three minutes, once in
-            // nine readings of the same sound (2026-12-24), and the words were gone without a sign. The same run again, prompt and all, brings
-            // them. Over noise, where nothing is the right answer, it stays empty or says a few words, which are not taken.
-            for _ in 0..<2 where isWhisper && piece.count >= 3 * 16000 && !cut && run.text.trimmingCharacters(in: .whitespaces).isEmpty {
-                let (again, againCut) = try whole(session, piece, options: options(forced ?? p.heard ?? language, after: p.text))
-                if !againCut, !again.text.trimmingCharacters(in: .whitespaces).isEmpty, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
+            // ten or twenty readings of the same sound (2026-12-24), and the words were gone without a sign. The same run again, prompt and
+            // all, mostly brings them; then without the prompt. Over noise, where nothing is the right answer, that one invents a few words
+            // («Thank you.»), so a text counts only with as many letters as speech of that length has, and without the prompt with thirty at least.
+            for retry in 0..<4 where isWhisper && piece.count >= 3 * 16000 && !cut && run.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                let o = retry < 2 ? options(forced ?? p.heard ?? language, after: p.text)
+                    : RunOptions(language: forced ?? p.heard, family: .whisper(WhisperRunOptions(temperature: retry == 2 ? nil : 0.2, temperatureInc: 0, seed: retry == 2 ? nil : 1)))
+                let (again, againCut) = try whole(session, piece, options: o)
+                if !againCut, !again.text.trimmingCharacters(in: .whitespaces).isEmpty, retry < 2 || again.text.count >= 30, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
             }
             if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
