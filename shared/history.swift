@@ -326,9 +326,27 @@ enum KeepMenu {
         rs.dropFirst(n).filter { ($0.edited ?? .distantPast) < Date().addingTimeInterval(-Keep.trashDays * 86400) }
     }
 
+    // A clock set wrong, far ahead, makes everything old at once, and the next dictation erased the whole history. So a purge that finds
+    // more than two days gone by since the last one erases nothing for an hour, in which macOS puts such a clock right; the hourly one
+    // goes by it then. After two days without STT the hour is waited too.
+    private static let purgedKey = "purgedAt"   // nosemgrep (the name of a settings key, not a secret)
+    private var heldSince: TimeInterval?   // uptime
+    private func clockHolds() -> Bool {
+        let now = Date(), up = ProcessInfo.processInfo.systemUptime
+        if let last = UserDefaults.standard.object(forKey: Self.purgedKey) as? Date, now.timeIntervalSince(last) > 2 * 86400 {
+            guard let since = heldSince else { heldSince = up; return false }
+            guard up - since >= 3500 else { return false }
+        }
+        heldSince = nil
+        UserDefaults.standard.set(now, forKey: Self.purgedKey)
+        return true
+    }
+
     // Recently Deleted older than 30 days goes; then Keep: never empties everything, last N keeps the newest N, days N
     // keeps what is younger.
-    func purge() {
+    // `now`: the person has just chosen the period.
+    func purge(now: Bool = false) {
+        guard now || keep == .never || clockHolds() else { return }
         let old = Date().addingTimeInterval(-Keep.trashDays * 86400)
         let expired = trash().filter { ($0.removed ?? .distantPast) < old }
         if !expired.isEmpty { erase(expired) }
