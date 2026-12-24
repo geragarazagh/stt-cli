@@ -344,10 +344,18 @@ extension App {
 
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
-    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, added: [Double] = [], saved: Unfinished? = nil, waiters: [(String) -> Void] = []) {
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, added: [Double] = [], saved: Unfinished? = nil, waiters: [(String) -> Void] = [], landing: Landing? = nil) {
         readingBegan()
         let files = id == nil ? l.added : added
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
+        // The cancel key after the end of it (entry.swift, Landing). An older one than the last shown there gets an empty text: Ambo takes
+        // «cancelled» for the one it shows.
+        landing?.takeBack = { [weak landing] in
+            guard let landing else { return }
+            self.handOut("", to: waiters)
+            l.say(number == self.recordingNumber ? ["is": "cancelled"] : ["is": "text", "take": number, "text": "", "marked": ""])
+            self.takenBack(landing, pcm, m, language, saved: saved)
+        }
         let group = DispatchGroup()
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], by: String?, pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
@@ -360,6 +368,7 @@ extension App {
         }
         group.notify(queue: .main) { [self] in
             secondDone()
+            guard landed(landing) else { readTakenBack(landing, text: failure == nil ? text : nil, by: by, m); return }
             var d: [String: Any] = id.map { ["id": $0] } ?? ["take": number]
             if let failure {
                 notRead(pcm, m, language, saved: saved, failure)

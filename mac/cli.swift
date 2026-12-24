@@ -17,6 +17,7 @@
 //   model [NAME | cancel | delete NAME], models [--json], language [CODE | auto | --list]
 //   key [KEY], cancel-key [KEY]        the Recording and Cancel Recording key buttons
 //   paste-text | copy-text | pause-media | mute-sound [on|off]
+//   record start | stop | cancel       the two keys, for a script
 //   keep [never|1-day|7-days|30-days|1-year|forever] [--yes]      the History menu
 //   restore-words, restore-pairs       the Dictionary window's two Restore buttons
 //   history [N] [--search Q] [--json], history deleted [N] [--json], history delete|recover|erase ID..., history erase --all,
@@ -110,6 +111,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     let usage = """
     Usage: \(cliName) [--srt] FILE...                              prints the text of each audio or video file
            \(cliName) --toggle                                     starts or stops a recording in STT
+           \(cliName) record start | stop | cancel                as the recording key and the cancel key do
            \(cliName) --add-word WORD                              adds a name or term to STT's dictionary, spelled as it should be written
            \(cliName) --remove-word WORD                           removes a word from STT's dictionary
            \(cliName) --add-pair HEARD WRITTEN                     adds a replacement: what the model writes, and what to write instead
@@ -358,6 +360,23 @@ private func isRunning() -> Bool {
 }
 
 private func toggle() -> Never {
+    needMicrophone()
+    send("toggle\n")
+}
+
+// record start | stop | cancel. Starting and stopping ask what --toggle asks (above); cancelling records nothing and gives nothing out.
+private func record(_ what: String) -> Never {
+    if what != "cancel" { needMicrophone() }
+    // A start straight after a stop: the third of a second in which that recording ends is waited out.
+    let line = String(decoding: (try? JSONSerialization.data(withJSONObject: ["record", what])) ?? Data(), as: UTF8.self) + "\n"
+    var text = request(line)
+    for _ in 0..<20 where text == stillEnding { usleep(100_000); text = request(line) }
+    answered(text)
+}
+
+let stillEnding = "The last recording is still ending: try again."
+
+private func needMicrophone() {
     switch microphoneAccess() {
     case .authorized: break
     case .notDetermined:
@@ -367,7 +386,6 @@ private func toggle() -> Never {
         if done.wait(timeout: .now() + 120) == .timedOut || !granted { fail("No access to the microphone for the program that ran \(cliName).") }
     default: fail("No access to the microphone for the program that ran \(cliName). It is given in System Settings > Privacy & Security > Microphone.")
     }
-    send("toggle\n")
 }
 
 // What one command may weigh: a recording's text for `history text` and `history again` (a long dictation is tens of KB;
@@ -382,8 +400,11 @@ private func ask(_ command: [String]) -> Never {
 
 // The answer: "ok", or "ok " and what was done (printed), or an error (printed on standard error, exit 1).
 private func send(_ line: String, edit: Bool = false) -> Never {
+    answered(request(line))
+}
+private func answered(_ text: String?) -> Never {
     // An agent starts it without a window: stt-cli start
-    guard let text = request(line) else { fail("STT is not running.") }
+    guard let text else { fail("STT is not running.") }
     if text == "ok" { exit(0) }
     if text.hasPrefix("ok ") { print(text.dropFirst(3)); exit(0) }
     fail(text.isEmpty ? "STT did not answer." : text)
@@ -518,7 +539,7 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
 
 let newCommands: Set<String> = ["status", "login", "start", "stop", "update", "models", "model", "language", "key", "cancel-key",
                                 "paste-text", "copy-text", "pause-media", "mute-sound", "keep", "restore-words",
-                                "restore-pairs", "history", "last"]
+                                "restore-pairs", "history", "last", "record"]
 
 // Distributed notifications between stt-cli update and the running app (updates.swift answers them).
 let sttUpdateRequest = Notification.Name("com.geragaraza.stt.cli.update")
@@ -781,6 +802,9 @@ func keepWord(_ k: Keep) -> String {
         }
         // «opt+cmd+space» or «opt cmd space»: the words are one key.
         say([cmd, tail.joined(separator: "+")])
+    case "record":
+        guard tail.count == 1, ["start", "stop", "cancel"].contains(tail[0]) else { fail(usage) }
+        record(tail[0])
     case "paste-text", "copy-text", "pause-media", "mute-sound":
         guard let s = App.switches[cmd] else { fail(usage) }
         if tail.isEmpty { print(onOff(s.key, s.standard) ? "on" : "off"); exit(0) }

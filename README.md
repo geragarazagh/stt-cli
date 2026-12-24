@@ -23,6 +23,7 @@ Or download [`STT.dmg`](https://github.com/geragarazagh/stt-cli/releases/latest/
 ```text
 Usage: stt-cli [--srt] FILE...                              prints the text of each audio or video file
        stt-cli --toggle                                     starts or stops a recording in STT
+       stt-cli record start | stop | cancel                as the recording key and the cancel key do
        stt-cli --add-word WORD                              adds a name or term to STT's dictionary, spelled as it should be written
        stt-cli --remove-word WORD                           removes a word from STT's dictionary
        stt-cli --add-pair HEARD WRITTEN                     adds a replacement: what the model writes, and what to write instead
