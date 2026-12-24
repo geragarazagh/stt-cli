@@ -50,6 +50,8 @@ check(read([("еееееееееееееееееееееееее и потом �
 check(dropCredits("Vielen Dank. Untertitel von Stephanie Geiges"), "Vielen Dank.")
 check(read([("ээээээээээээээээ", false), ("", false), (full, false)]), full)
 check(read([("ээээээээээээээээ", false), ("", false)]), "")
+check(read([("", false), (full, false)]), full)   // nothing at all for clear speech, now and then
+check(read([("", false), ("Спасибо.", false)]), "")   // noise
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 SWIFT
 marks=; [ -f shared/marks.swift ] && marks=shared/marks.swift

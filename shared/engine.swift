@@ -190,6 +190,13 @@ final class Engine: @unchecked Sendable {
             // A garbled piece (garbled() below) goes the same way, with one more tier at 0.4; a rerun that reads as
             // speech replaces it whatever its length.
             let seconds = Double(piece.count) / 16000, said = forced ?? run.language ?? p.heard
+            // Now and then the decoder gives nothing at all for clear speech: ten seconds at the end of a dictation of three minutes, once in
+            // nine readings of the same sound (2026-12-24), and the words were gone without a sign. The same run again, prompt and all, brings
+            // them. Over noise, where nothing is the right answer, it stays empty or says a few words, which are not taken.
+            for _ in 0..<2 where isWhisper && piece.count >= 3 * 16000 && !cut && run.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                let (again, againCut) = try whole(session, piece, options: options(forced ?? p.heard ?? language, after: p.text))
+                if !againCut, !again.text.trimmingCharacters(in: .whitespaces).isEmpty, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
+            }
             if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
                     temperature: t, temperatureInc: 0, seed: t == nil ? nil : 1))) }
