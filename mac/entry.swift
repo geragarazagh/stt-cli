@@ -653,6 +653,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let strays = History.shared.takeStrays()
         if strays > 0 { report("Recordings without their text were found: \(strays)", "they are in \(cliName) history deleted for 30 days; \(cliName) history recover ID, then history again ID") }
         toRescue = History.shared.waitingForText(History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language")))
+        if History.shared.withheldTaken > 0 { report("Cut off over a password field when STT last ended: \(History.shared.withheldTaken)", "no text is made of it; the sound is in \(cliName) history deleted") }
         if !toRescue.isEmpty {
             report("\(toRescue.count == 1 ? "A dictation was" : "\(toRescue.count) dictations were") cut off when STT last ended",
                    "\(toRescue.count == 1 ? "its text is" : "their texts are") made as soon as a model is loaded, and then in \(cliName) history; until then the sound is in \(cliName) history deleted")
@@ -1355,7 +1356,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     // A history that takes nothing was found out only by missing it.
     // `copy`: there is one on disk (none of what came from a phone).
-    func notKept(copy: Bool) { report("The history could not be written", "the text is not in it" + (copy ? "; its sound is kept in \(unfinishedFolder.path) and tried again at the next launch" : "")) }
+    func notKept(copy: Bool) { report("The history could not be written", "the text is not in it" + (copy ? "; what the disk took of its sound is in \(unfinishedFolder.path) and tried again at the next launch" : "")) }
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends.
     func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void]) {
@@ -1369,7 +1370,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     self.deliver(text, into: front)
                     self.handOut(text, to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
-                    if text.isEmpty { self.lastText = "no text: no speech was found" }   // under 5 s, a slip of the key
+                    if text.isEmpty { let was = self.lastLost; self.lastText = "no text: no speech was found"; self.lastLost = was }   // under 5 s, a slip of the key: it says nothing of the one before
                     var lost = false
                     if text.isEmpty, pcm.count >= 5 * 16000 {
                         lost = !self.noSpeech(pcm, m, language)

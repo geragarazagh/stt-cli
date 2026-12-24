@@ -29,9 +29,10 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     // Written beside the old copy and put in its place, so there is one whole copy at every moment.
     func replace(_ samples: [Float]) {
         queue.async {
-            let old = self.fd, new = self.url.appendingPathExtension("new")
+            let old = self.fd, new = self.url.appendingPathExtension("new"), marked = old >= 0 && fgetxattr(old, Self.mark, nil, 0, 0, 0) >= 0
             self.fd = -1
             if self.write(samples, to: new), rename(new.path, self.url.path) == 0 {
+                if marked { _ = fsetxattr(self.fd, Self.mark, "1", 1, 0, 0) }
                 if old >= 0 { close(old) }
             } else {
                 if self.fd >= 0 { unlink(new.path); close(self.fd) }

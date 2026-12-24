@@ -66,6 +66,8 @@ final class Mute {
     }
 
     func recoverAfterCrash() {
+        // A version before 0.15 wrote only that something was muted.
+        if UserDefaults.standard.object(forKey: flag) is NSNumber { if let d = output { _ = set(d, false) }; left = [] }
         // By its name; not connected now, it waits until it is, and no other device is touched.
         left = left.filter { uid in device(named: uid).map { !set($0, false) } ?? true }
     }

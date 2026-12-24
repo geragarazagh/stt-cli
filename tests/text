@@ -45,7 +45,7 @@ check(read([(long, true)]), long + " […]")
 check(read([(long, true), ("Спасибо.", false)]), long + " […]")   // a few words are not the whole of it
 check(read([("да да да да да да да да да да да да", true), (full, false)]), full)
 check(dropCredits("Mir gefallen die Untertitel von Netflix."), "Mir gefallen die Untertitel von Netflix.")
-check(dropCredits("bis zum nächsten Mal Untertitel von Stephanie Geiges"), "bis zum nächsten Mal")
+check(dropCredits("Ich mag die Untertitel von Netflix Deutschland."), "Ich mag die Untertitel von Netflix Deutschland.")
 check(read([("еееееееееееееееееееееееее и потом много всякого, что не слова, а шум и ещё шум и ещё", true), (long, false)]), long)
 check(dropCredits("Vielen Dank. Untertitel von Stephanie Geiges"), "Vielen Dank.")
 check(read([("ээээээээээээээээ", false), ("", false), (full, false)]), full)

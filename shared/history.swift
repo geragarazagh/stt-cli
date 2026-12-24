@@ -195,12 +195,13 @@ enum KeepMenu {
     }
 
     // At launch: dictations an earlier run did not live to finish (unfinished.swift) go to Recently Deleted. The app then
-    // transcribes them (rescued), and with a text they are in the list; one that brings the engine down is not tried twice.
+    // transcribes them (rescued), and with a text they are in the list; but not one said over a password field (withheldTaken).
+    private(set) var withheldTaken = 0
     func takeUnfinished(model: String, language: String?) -> [Recording] {
         var taken: [Recording] = []
         for (url, samples, at, withheld) in Unfinished.left() {
             let kept = addCancelled(samples: samples, model: model, language: language, said: at)
-            if let kept, !withheld { taken.append(kept) }   // over a password field: its sound alone
+            if let kept { if withheld { withheldTaken += 1 } else { taken.append(kept) } }
             // Too short to miss or history off: nothing to wait for. Not kept for another reason: tried again at the next launch.
             if kept != nil || !keeps(samples) { Unfinished.remove(url) }
         }
