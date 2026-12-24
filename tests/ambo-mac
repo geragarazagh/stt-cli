@@ -59,7 +59,7 @@ final class Ambo {
     func wait(_ what: String) -> [String: Any] { let d = hear(); ok(d["is"] as? String == what, "\(what)\(d["is"] as? String == what ? "" : ", came: \(d)")"); return d }
     func close() { shutdown(fd, SHUT_RDWR) }
 }
-func key() { let p = Process(); p.executableURL = URL(fileURLWithPath: toggle); p.arguments = ["--toggle"]; try! p.run(); p.waitUntilExit(); ok(p.terminationStatus == 0, "the key") }
+func key(_ a: [String] = ["--toggle"]) { let p = Process(); p.executableURL = URL(fileURLWithPath: toggle); p.arguments = a; try! p.run(); p.waitUntilExit(); ok(p.terminationStatus == 0, "the key") }
 var a = Ambo()
 while a.hear()["model"] as? Bool != true {}
 a.say(["do": "takes", "on": true]); sleep(3); a.readies = false   // the model loads; said again when it has
@@ -69,6 +69,7 @@ print(String(format: "     %.0f s of speech, the text %.2f s after its end", lon
 ok(!a.gap && abs(Double(a.levels.count) / 20 - long) < 0.5 && a.levels.max()! > 0.3, "\(a.levels.count) levels, none missed")
 ok((d["text"] as? String ?? "").count > Int(long) * 5, "the text is whole"); print("    ", d["text"] ?? ""); print("     MARKED", d["marked"] ?? "")
 print("· cancelled"); a.levels = []; a.say(["do": "start"]); _ = a.wait("recording"); sleep(2); a.say(["do": "cancel"]); _ = a.wait("cancelled")
+print("· taken back while it is read"); a.levels = []; a.say(["do": "start"]); _ = a.wait("recording"); sleep(9); a.say(["do": "stop"]); _ = a.wait("reading"); usleep(400_000); key(["record", "cancel"]); _ = a.wait("cancelled")
 print("· ended by the key in another app"); a.levels = []; a.say(["do": "start"]); _ = a.wait("recording"); sleep(5); key()
 d = a.wait("cancelled"); ok(d["elsewhere"] as? Bool == true, "elsewhere"); sleep(3)
 print("· begun in another app, the person comes to Ambo"); a.say(["do": "takes", "on": false]); usleep(200_000); key(); sleep(3)
@@ -91,5 +92,6 @@ print(fails, "failed"); exit(fails == 0 ? 0 : 1)
 S
 swiftc -O -o $tmp/c $tmp/c.swift 2>&1 | grep error: && exit 1
 codesign -f -s "${SIGN_ID:?}" --identifier com.geragaraza.ambo.test $tmp/c 2>/dev/null
-open -g -n "$PWD/STT Test.app" --args --background --pasteboard sttTest
+# Bare and with the pasteboard first: only then is it taken (Main), and the person's own clipboard left alone.
+"$app" --pasteboard sttTest --background 2>/dev/null &!
 $tmp/c "$app" ${2:-35}
