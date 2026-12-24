@@ -1,6 +1,6 @@
 // History (brief C of stt-iphone.md; why and how in stt.md, «Decisions», History bullets): every dictation, once
 // transcribed, becomes one record; its audio lies beside it as a plain .m4a. Everything in one folder,
-// Application Support/STT/History: History.sqlite (Core Data, with its -wal and -shm) and <uuid>.m4a. Nothing elsewhere.
+// Application Support/STT/History: History.sqlite (Core Data, with its -wal and -shm), <uuid>.m4a and keep (settleKeep). Nothing elsewhere.
 // - Core Data, not SwiftData: the Mac app runs on macOS 13, SwiftData needs 14. The model is built in code, so the Mac's
 //   plain swiftc build needs no compiled .momd.
 // - Ready for brief F (texts through CloudKit, Apple's NSPersistentCloudKitContainer) without a migration: every
@@ -120,6 +120,20 @@ enum KeepMenu {
 
     var keep: Keep { Keep(Store.shared.object(Keep.key) as? String) }
 
+    private init() { settleKeep() }
+
+    // The period lies beside the history too. Lost with the settings (moved to another Mac without them, `defaults delete`), it
+    // fell back to 30 days, and the next launch erased for good what a person had chosen to keep longer: it is taken back
+    // from here. Before anything is purged; a value this version does not know counts as lost.
+    private let keepCopy = historyFolder.appendingPathComponent("keep")
+    private func settleKeep() {
+        func known(_ s: String?) -> String? { s.flatMap { Keep($0).string == $0 ? $0 : nil } }
+        let copy = known(try? String(contentsOf: keepCopy, encoding: .utf8))
+        if let set = known(Store.shared.object(Keep.key) as? String) {
+            if set != copy, FileManager.default.fileExists(atPath: historyFolder.path) { try? Data(set.utf8).write(to: keepCopy, options: .atomic) }
+        } else if let copy { Store.shared.set(copy, Keep.key) }
+    }
+
     // The list, newest first.
     func all() -> [Recording] { fetch("removed == nil", "created") }
     // Recently Deleted, the last deleted first.
@@ -214,7 +228,7 @@ enum KeepMenu {
         waitingLock.lock(); defer { waitingLock.unlock() }
         var ids = UserDefaults.standard.stringArray(forKey: waitingKey) ?? []
         change(&ids)
-        if ids.isEmpty { UserDefaults.standard.removeObject(forKey: waitingKey) } else { UserDefaults.standard.set(ids, forKey: waitingKey) }
+        if ids.isEmpty { UserDefaults.standard.removeObject(forKey: waitingKey) } else { UserDefaults.standard.set(ids, forKey: waitingKey) }   // nosemgrep (ids of recordings, not a secret)
     }
     nonisolated static func trying(_ id: String) {
         waiting { ids in
@@ -344,6 +358,7 @@ enum KeepMenu {
     // keeps what is younger.
     // `now`: the person has just chosen the period.
     func purge(now: Bool = false) {
+        settleKeep()
         let holds = clockHolds()
         guard now || keep == .never || holds else { return }
         let old = Date().addingTimeInterval(-Keep.trashDays * 86400)

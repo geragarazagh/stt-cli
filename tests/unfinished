@@ -9,7 +9,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/stubs.swift" <<'SWIFT'
 import Foundation
 let appFolder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FOLDER"]!, isDirectory: true)
-@MainActor final class Store { static let shared = Store(); var keep = "days:30"; func object(_ k: String) -> Any? { keep } }
+@MainActor final class Store { static let shared = Store(); var keep: String? = "days:30"; func object(_ k: String) -> Any? { keep }; func set(_ v: Any?, _ k: String) { keep = v as? String } }
 SWIFT
 cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation
@@ -62,6 +62,13 @@ h.add(text: "old", samples: sound, model: "m", language: nil); h.all().first { $
 h.purge(now: true); check("a period just chosen counts at once", h.all().count == 1); d.set(Date(), forKey: "purgedAt")
 r.created = Date().addingTimeInterval(-90 * 86400); h.recover([r]); h.edit(r, text: "words"); h.purge()
 check("a recovered recording outlives the purge", h.all().count == 1)
+// The period lost with the settings is taken back from beside the history, and nothing kept by it goes.
+Store.shared.keep = "all"; h.purge()
+h.add(text: "ancient", samples: sound, model: "m", language: nil); h.all().first { $0.text == "ancient" }!.created = ago(400 * 86400)
+Store.shared.keep = nil; h.purge(); check("a lost period comes back", Store.shared.keep == "all" && h.all().count == 2)
+Store.shared.keep = "eons:2"; h.purge(); check("so does one this version does not know", Store.shared.keep == "all" && h.all().count == 2)
+Store.shared.keep = "days:30"; h.purge(); check("a period chosen anew holds", Store.shared.keep == "days:30" && h.all().count == 1)
+Store.shared.keep = nil; h.purge(); check("and is the one that comes back", Store.shared.keep == "days:30")
 var landed = false
 h.add(text: "secretphrase one two three", samples: sound, model: "m", language: "ru") { x in landed = x?.audioURL != nil }
 let until = Date().addingTimeInterval(10); while !landed && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
