@@ -25,6 +25,14 @@ private func read<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySel
 // MARK: mute
 
 final class Mute {
+    // Headphones that went away muted get their sound back as they return, not at the next recording. A recording under way sees to its own.
+    init() {
+        var a = address(kAudioHardwarePropertyDevices)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, .main) { [weak self] _, _ in
+            guard let self, self.device == nil, !self.left.isEmpty else { return }
+            self.recoverAfterCrash()
+        }
+    }
     private var device: AudioObjectID?
     private let flag = "mutedByApp"   // survives a crash: the next launch gives the sound back, to the devices that were muted
     private var left: [String] {   // by their names; one that went away muted waits here till it is back
