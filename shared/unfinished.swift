@@ -3,7 +3,7 @@
 // every 2 seconds, into Application Support/STT/Unfinished, and the file goes the moment the text is in the history (or was
 // withheld, cancelled or found empty). What is found there at a launch had no such end: it is put into Recently Deleted
 // with its sound, as a cancelled dictation is (history.swift, addCancelled), and transcribed from there.
-// - Nothing is written with history off, nor of what is said while a password field is active.
+// - Nothing is written with history off.
 // - In a call only the microphone is written: the other side is mixed in at the stop (call.swift), and a crash loses it.
 // - A power cut can cost the last seconds: they are handed to the drive at every write, and what it still held is gone.
 // - 16-bit mono at 16 kHz, no header: 2 MB a minute, and a file cut anywhere is still sound up to there.
@@ -64,7 +64,11 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
             var at = 0
             while at < raw.count {
                 let n = Darwin.write(fd, raw.baseAddress! + at, raw.count - at)
-                if n <= 0 { return false }   // a full disk: what is there is there
+                if n <= 0 {   // a full disk: what is there is there, to a whole sample, or all that comes after would be noise
+                    let end = lseek(fd, 0, SEEK_END) & ~1
+                    ftruncate(fd, end); lseek(fd, end, SEEK_SET)
+                    return false
+                }
                 at += n
             }
             return true

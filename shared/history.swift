@@ -207,8 +207,35 @@ enum KeepMenu {
         return taken
     }
 
+    // Those whose text is still to be made, the ones an earlier launch did not get to included: it ended before a model was there, or
+    // in the middle of the reading. Each is struck off as its reading begins (trying) and put back only if that was cut short.
+    private nonisolated static let waitingKey = "rescue", waitingLock = NSLock()   // nosemgrep (the name of a settings key, not a secret)
+    private nonisolated static func waiting(_ change: (inout [String]) -> Void) {
+        waitingLock.lock(); defer { waitingLock.unlock() }
+        var ids = UserDefaults.standard.stringArray(forKey: waitingKey) ?? []
+        change(&ids)
+        if ids.isEmpty { UserDefaults.standard.removeObject(forKey: waitingKey) } else { UserDefaults.standard.set(ids, forKey: waitingKey) }
+    }
+    nonisolated static func trying(_ id: String) { waiting { $0.removeAll { $0 == id } } }
+    nonisolated static func tryLater(_ id: String) { waiting { if !$0.contains(id) { $0.append(id) } } }
+    func waitingForText(_ taken: [Recording]) -> [Recording] {
+        var rs: [Recording] = []
+        guard context != nil else { return rs }   // a store that does not open says nothing of who waits
+        History.waiting { ids in
+            let all = Set(ids + taken.compactMap { $0.id?.uuidString })
+            rs = trash().filter { $0.notTranscribed && all.contains($0.id?.uuidString ?? "") }
+            ids = rs.compactMap { $0.id?.uuidString }
+        }
+        return rs
+    }
+
     // The text of a rescued one: out of Recently Deleted, into the list, at the time it was said.
-    func rescued(_ r: Recording, text: String) { r.text = text; recover([r]) }
+    // false: it was erased, or already has a text, while it was being read.
+    func rescued(_ r: Recording, text: String) -> Bool {
+        guard r.managedObjectContext != nil, !r.isDeleted, r.text == nil else { return false }
+        r.text = text
+        return recover([r])
+    }
 
     // The copy on disk of a dictation that got no text goes once its sound is in the history or was never to be kept. The
     // history could not take it (a full disk, a damaged store): it stays for the next launch.
