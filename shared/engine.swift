@@ -280,7 +280,8 @@ final class Engine: @unchecked Sendable {
     // begun: nothing said later changes it. So settled pieces are recognised while the person goes on speaking, and at the
     // stop only what came after the last cut is left. The text is made by the same steps in the same order (`read`), each
     // piece after the text of the ones before it, so the prompt, the reruns and the joins are those of a whole recording.
-    // The one difference: the voice detector starts afresh in the pause at each cut, instead of having heard it all.
+    // The one difference: the voice detector starts afresh in the pause at each cut, instead of having heard it all, and a low voice is
+    // made louder for it by what is in that part (audible).
     // Kept only in memory, for each recording by a number of the app's (one may come from a phone while the Mac's own goes on); a change of model or language, or
     // an error, forgets it and the whole recording is read at the stop, as before.
     private struct Ahead { var progress = Progress(); var done = 0 }   // done: samples settled
@@ -307,24 +308,26 @@ final class Engine: @unchecked Sendable {
     }
 
     // The end of that recording: only what is not settled yet is read. Without anything read ahead, all of it.
-    func transcribe(_ pcm: [Float], recording: Int) throws -> String {
-        guard var a = aheads.removeValue(forKey: recording), a.done <= pcm.count else { return try transcribe(pcm) }
-        try read(shifted(try pieces(Array(pcm[a.done...])), by: a.done), into: &a.progress)
+    func transcribe(_ pcm: [Float], recording: Int, shouldGoOn: ((Double) -> Bool)? = nil) throws -> String {
+        guard var a = aheads.removeValue(forKey: recording), a.done <= pcm.count else { return try transcribe(pcm, shouldGoOn: shouldGoOn) }
+        try read(shifted(try pieces(Array(pcm[a.done...])), by: a.done), into: &a.progress, shouldGoOn: shouldGoOn)
         return finished(a.progress).text
     }
 
+    var refusedAt = Date.distantPast
     // The same for words that cannot be said again. A reading that fails (the graphics chip out of memory or reset, a model that did
     // not load at launch) is tried once more, whole, with the model loaded afresh: with history off nothing else keeps the sound.
     // `model`: its file; nil, the one loaded last.
     func transcribeSurely(_ pcm: [Float], recording: Int, model file: String?) throws -> String {
-        var refused = false   // the file itself: not loaded twice for one dictation
         do {
-            // Not this one is loaded when another read the last dictation in its place (below).
-            if let file, !loaded || path != file { refused = true; try load(path: file); refused = false }
+            // Another one is loaded when it read the last dictation in this one's place (below): this one is tried again, but not at every
+            // dictation, which would each time wait for two loads and lose what was read ahead.
+            if let file, !loaded || path != file && Date().timeIntervalSince(refusedAt) > 600 { try load(path: file) }
             return try transcribe(pcm, recording: recording)
         } catch {
             // The model asked for, then the last one that worked: words by another model are worth more than none.
-            for again in [refused ? nil : file, path == file ? nil : path].compactMap({ $0 }) where !givenUp && FileManager.default.fileExists(atPath: again) {
+            if path != file { refusedAt = Date() }
+            for again in [file, path == file ? nil : path].compactMap({ $0 }) where !givenUp && FileManager.default.fileExists(atPath: again) {
                 do { try load(path: again); return try transcribe(pcm) } catch {}
             }
             throw error
@@ -379,7 +382,7 @@ final class Engine: @unchecked Sendable {
     // whole sentences for silence: 26 of 313 short recordings by strangers (peaks under 0.007), and all of them found once
     // louder, while 300 clips of noise made as loud gave no more speech than before (2026-12-24). The measure is the tenth of a second
     // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice, and a few words in a long
-    // silence are not blown up with it. Read ahead (below), each look has its own measure. The model itself gets the sound as it was: it evens it out.
+    // silence are not blown up with it. The model itself gets the sound as it was: it evens it out.
     static func audible(_ pcm: [Float]) -> [Float] {
         let tenth = 1600
         var loud = stride(from: 0, to: max(1, pcm.count - tenth + 1), by: tenth).map { i -> Float in

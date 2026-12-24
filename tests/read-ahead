@@ -81,7 +81,8 @@ do {
     let pcm = [Float](repeating: 5, count: 80000), one = CommandLine.arguments[0], two = "/bin/ls"
     let e = Engine(); try! e.load(path: one, vadPath: ""); Model.noLoad = two; try? e.load(path: two, vadPath: "")
     for _ in 0..<2 { if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != one { bad += 1; print("NOT BY THE OTHER") } }
-    Model.noLoad = "-"; if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != two { bad += 1; print("STAYED WITH THE OTHER") }
+    Model.noLoad = "-"; if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != one { bad += 1; print("ASKED AGAIN AT ONCE") }
+    e.refusedAt = .distantPast; if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != two { bad += 1; print("STAYED WITH THE OTHER") }
 }
 print("rounds \(runs), pieces read before the stop \(aheadPieces), wrong \(bad)")
 exit(bad > 0 ? 1 : 0)

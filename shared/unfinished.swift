@@ -1,7 +1,7 @@
 // The sound of a dictation that has no text yet, on disk: a crash or a forced quit in the middle of a long one
 // lost every word of it, since it lay only in memory until the text was made. So the recording is written down as it goes,
 // every 2 seconds, into Application Support/STT/Unfinished, and the file goes the moment the text is in the history (or was
-// withheld, cancelled or found empty). What is found there at a launch had no such end: it is put into Recently Deleted
+// cancelled or found empty). What is found there at a launch had no such end: it is put into Recently Deleted
 // with its sound, as a cancelled dictation is (history.swift, addCancelled), and transcribed from there.
 // - Nothing is written with history off.
 // - In a call only the microphone is written: the other side is mixed in at the stop (call.swift), and a crash loses it.
@@ -29,10 +29,9 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     // Written beside the old copy and put in its place, so there is one whole copy at every moment.
     func replace(_ samples: [Float]) {
         queue.async {
-            let old = self.fd, new = self.url.appendingPathExtension("new"), marked = old >= 0 && fgetxattr(old, Self.mark, nil, 0, 0, 0) >= 0
+            let old = self.fd, new = self.url.appendingPathExtension("new")
             self.fd = -1
             if self.write(samples, to: new), rename(new.path, self.url.path) == 0 {
-                if marked { _ = fsetxattr(self.fd, Self.mark, "1", 1, 0, 0) }
                 if old >= 0 { close(old) }
             } else {
                 if self.fd >= 0 { unlink(new.path); close(self.fd) }
@@ -41,14 +40,9 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
         }
     }
 
-    // Said over a password field: it is found again without being written out as text (history.swift, takeUnfinished).
-    private static let mark = "com.geragaraza.stt.withheld"
-    func withheld(_ on: Bool) {
-        queue.async {
-            guard self.fd >= 0 else { return }
-            if on { _ = fsetxattr(self.fd, Self.mark, "1", 1, 0, 0) } else { fremovexattr(self.fd, Self.mark, 0) }
-        }
-    }
+    // Cancelled: found again, it stays in Recently Deleted (history.swift, takeUnfinished).
+    private static let mark = "com.geragaraza.stt.cancelled"
+    func cancelled() { queue.async { if self.fd >= 0 { _ = fsetxattr(self.fd, Self.mark, "1", 1, 0, 0) } } }
 
     func discard() {
         queue.async {
@@ -88,7 +82,7 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     }
 
     // What an earlier run left: each file's sound and when it was last written. The caller removes a file once it is kept.
-    static func left() -> [(url: URL, samples: [Float], at: Date, withheld: Bool)] {
+    static func left() -> [(url: URL, samples: [Float], at: Date, cancelled: Bool)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: unfinishedFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         // A call's whole recording that a crash caught before it took its place (replace): the microphone's copy is still there.
         for u in files where u.pathExtension == "new" {

@@ -175,9 +175,8 @@ enum KeepMenu {
         return r
     }
 
-    // A cancelled dictation goes where everything deleted goes, Recently Deleted, with its sound and no text yet: Cancel was
-    // the one delete with no way back, and its key is one press. Recovered, it is transcribed (Shelf.recover); left alone,
-    // it is erased with the rest. Under a second there is nothing to miss; with history off nothing is kept, as ever.
+    // A cancelled dictation goes where everything deleted goes, Recently Deleted, with its sound, and its text once it is read
+    // (entry.swift, cancel): Cancel was the one delete with no way back, and its key is one press. Left alone, it is erased with the rest. Under a second there is nothing to miss; with history off nothing is kept, as ever.
     static func keepsCancelled(samples: Int, keep: Keep) -> Bool { keep != .never && samples >= 16000 }
 
     @discardableResult
@@ -195,13 +194,12 @@ enum KeepMenu {
     }
 
     // At launch: dictations an earlier run did not live to finish (unfinished.swift) go to Recently Deleted. The app then
-    // transcribes them (rescued), and with a text they are in the list; but not one said over a password field (withheldTaken).
-    private(set) var withheldTaken = 0
+    // transcribes them (rescued), and with a text they are in the list; but not a cancelled one the history could not take then.
     func takeUnfinished(model: String, language: String?) -> [Recording] {
         var taken: [Recording] = []
-        for (url, samples, at, withheld) in Unfinished.left() {
+        for (url, samples, at, cancelled) in Unfinished.left() {
             let kept = addCancelled(samples: samples, model: model, language: language, said: at)
-            if let kept { if withheld { withheldTaken += 1 } else { taken.append(kept) } }
+            if let kept, !cancelled { taken.append(kept) }
             // Too short to miss or history off: nothing to wait for. Not kept for another reason: tried again at the next launch.
             if kept != nil || !keeps(samples) { Unfinished.remove(url) }
         }
@@ -327,13 +325,13 @@ enum KeepMenu {
     }
 
     // A clock set wrong, far ahead, makes everything old at once, and the next dictation erased the whole history. So a purge that finds
-    // more than two days gone by since the last one erases nothing for an hour, in which macOS puts such a clock right; the hourly one
-    // goes by it then. After two days without STT the hour is waited too.
+    // more than a day gone by since the last one erases nothing for an hour, in which macOS puts such a clock right; the hourly one
+    // goes by it then. After a day without STT the hour is waited too.
     private static let purgedKey = "purgedAt", heldKey = "purgeHeld"   // nosemgrep (the names of settings keys, not secrets)
     // Kept in the settings, or one who opens STT for less than an hour at a time would never have a purge again.
     private func clockHolds() -> Bool {
         let d = UserDefaults.standard, now = Date()
-        if let last = d.object(forKey: Self.purgedKey) as? Date, now.timeIntervalSince(last) > 2 * 86400 {
+        if let last = d.object(forKey: Self.purgedKey) as? Date, now.timeIntervalSince(last) > 86400 {
             guard let since = d.object(forKey: Self.heldKey) as? Date, since <= now else { d.set(now, forKey: Self.heldKey); return false }
             guard now.timeIntervalSince(since) >= 3500 else { return false }
         }
@@ -346,10 +344,11 @@ enum KeepMenu {
     // keeps what is younger.
     // `now`: the person has just chosen the period.
     func purge(now: Bool = false) {
-        guard now || keep == .never || clockHolds() else { return }
+        let holds = clockHolds()
+        guard now || keep == .never || holds else { return }
         let old = Date().addingTimeInterval(-Keep.trashDays * 86400)
         let expired = trash().filter { ($0.removed ?? .distantPast) < old }
-        if !expired.isEmpty { erase(expired) }
+        if holds, !expired.isEmpty { erase(expired) }
         let rs = all()
         switch keep {
         case .all: break

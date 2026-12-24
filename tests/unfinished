@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests shared/unfinished.swift with shared/history.swift on a history of its own in a temporary folder: a recording cut off
 # is found at the next launch and lands in Recently Deleted whole, one still being said is left alone, a finished or
-# withheld one leaves nothing; a recovered recording transcribed again outlives the purge; Delete Forever leaves no words.
+# cancelled one leaves nothing; a recovered recording transcribed again outlives the purge; Delete Forever leaves no words.
 #   tests/unfinished
 set -eu
 cd "$(dirname "$0")/.."
@@ -46,8 +46,8 @@ check("its text is waited for at every launch until its reading begins", waits =
 History.trying(id); check("begun once, it is tried once more", h.waitingForText([]).count == 1)
 History.trying(id); check("begun twice, never", h.waitingForText([]).isEmpty)
 History.tryLater(id); History.trying(id); check("cut short, it counts as not begun", h.waitingForText([]).count == 1)
-let quiet = Unfinished(); quiet.append(Array(sound[0..<9_000])); quiet.withheld(true); quiet.replace(sound); quiet.settle(); let left0 = unfinishedFolder.appendingPathComponent("y.pcm"); try! fm.copyItem(at: quiet.url, to: left0); quiet.discard(); quiet.settle()
-check("said over a password field: its sound is kept, no text is made", h.takeUnfinished(model: "m", language: nil).isEmpty && h.trash().count == 2 && h.withheldTaken == 1 && files().isEmpty)
+let quiet = Unfinished(); quiet.append(Array(sound[0..<9_000])); quiet.replace(sound); quiet.cancelled(); quiet.settle(); let left0 = unfinishedFolder.appendingPathComponent("y.pcm"); try! fm.copyItem(at: quiet.url, to: left0); quiet.discard(); quiet.settle()
+check("a cancelled one stays in Recently Deleted", h.takeUnfinished(model: "m", language: nil).isEmpty && h.trash().count == 2 && files().isEmpty)
 h.erase(h.trash().filter { $0.id != r.id })
 check("the text lands in the list", h.rescued(r, text: "said", model: "m") && h.all().count == 1 && h.waitingForText([]).isEmpty)
 check("a text already there stays", !h.rescued(r, text: "other", model: "m") && r.text == "said")
