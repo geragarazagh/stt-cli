@@ -203,20 +203,22 @@ extension App {
             guard self.recording, self.link === l else { return }
             self.link = nil
             self.forgetSecond(self.recordingNumber)
-            self.leftAlone(self.recordingNumber)
+            self.leftTimes += 1
+            self.leftAlone(self.leftTimes)
         }
         ambo = l
     }
 
-    // Nobody shows this recording any more. After a minute in which nothing was said it is cancelled and kept in Recently
-    // Deleted, or a microphone would stay open unseen. While somebody speaks it goes on, for ten minutes: a television in the
-    // room speaks too. Then it ends as at the longest a recording may be, with its text in the history.
-    private func leftAlone(_ n: Int, minutes: Int = 1) {
+    // Nobody shows this recording any more. After a minute in which nothing was said it ends, or a microphone would stay open
+    // unseen: heard, and with what was said before in the history, since a low voice in a loud room may pass for silence. While somebody speaks it goes on, for ten minutes: a television in the
+    // room speaks too.
+    // `time`: which leaving this is, for Ambo may have come back and gone again since.
+    private func leftAlone(_ time: Int, minutes: Int = 1) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            guard self.recording, self.recordingNumber == n, self.link == nil else { return }
-            if !self.recorder.spoken(inLast: 60) { self.cancel() }
+            guard self.recording, self.leftTimes == time, self.link == nil else { return }
+            if !self.recorder.spoken(inLast: 60) { self.finish(byItself: L("The recording was ended: Ambo quit, and nobody spoke for a minute")) }
             else if minutes >= 10 { self.finish(byItself: L("The recording was ended: Ambo quit 10 minutes ago")) }
-            else { self.leftAlone(n, minutes: minutes + 1) }
+            else { self.leftAlone(time, minutes: minutes + 1) }
         }
     }
 
@@ -366,13 +368,14 @@ extension App {
                 let lost = text.isEmpty && pcm.count >= 5 * 16000 && !noSpeech(pcm, m, language)
                 History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
                     if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() }
-                    else { self.notKept() }
+                    else { self.notKept(copy: saved != nil) }
                     self.readingEnded(r)
                 }
             }
             handOut(text, to: waiters)
             l.say(d)
             // Another one begun before this text was there: Ambo takes a text for the end of what it shows, and showed no microphone.
+            // Its files so far lose their places in the text: Ambo forgets them at `recording`.
             if id == nil, recording, link === l { tellRecording(l) }
         }
     }

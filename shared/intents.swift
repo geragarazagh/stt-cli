@@ -18,6 +18,7 @@ import Foundation
     func stopFromOutside() async -> String
     var isRecording: Bool { get }
     var isStopping: Bool { get }
+    var isMakingText: Bool { get }
     func transcribeForShortcut(_ url: URL) async -> Result<String, Error>
 }
 
@@ -75,7 +76,9 @@ struct LastDictation: AppIntent {
     static let openAppWhenRun = false
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        .result(value: History.shared.all().first { !($0.text ?? "").isEmpty }?.text ?? "")
+        // The text still being made is the newest: the one before it was given in its place.
+        while host?.isMakingText == true { try await Task.sleep(nanoseconds: 100_000_000) }
+        return .result(value: History.shared.all().first { !($0.text ?? "").isEmpty }?.text ?? "")
     }
 }
 

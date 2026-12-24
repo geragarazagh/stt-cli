@@ -40,6 +40,15 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
         }
     }
 
+    // Said over a password field: it is found again without being written out as text (history.swift, takeUnfinished).
+    private static let mark = "com.geragaraza.stt.withheld"
+    func withheld(_ on: Bool) {
+        queue.async {
+            guard self.fd >= 0 else { return }
+            if on { _ = fsetxattr(self.fd, Self.mark, "1", 1, 0, 0) } else { fremovexattr(self.fd, Self.mark, 0) }
+        }
+    }
+
     func discard() {
         queue.async {
             guard self.fd >= 0 else { return }
@@ -78,7 +87,7 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
     }
 
     // What an earlier run left: each file's sound and when it was last written. The caller removes a file once it is kept.
-    static func left() -> [(url: URL, samples: [Float], at: Date)] {
+    static func left() -> [(url: URL, samples: [Float], at: Date, withheld: Bool)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: unfinishedFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         // A call's whole recording that a crash caught before it took its place (replace): the microphone's copy is still there.
         for u in files where u.pathExtension == "new" {
@@ -97,7 +106,7 @@ final class Unfinished: @unchecked Sendable {   // everything but `url` is touch
                 (0..<raw.count / 2).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32768 }
             }
             let at = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-            return (u, samples, at)
+            return (u, samples, at, fgetxattr(fd, mark, nil, 0, 0, 0) >= 0)
         }
     }
 

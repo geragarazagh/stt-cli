@@ -74,6 +74,9 @@ d = a.wait("cancelled"); ok(d["elsewhere"] as? Bool == true, "elsewhere"); sleep
 print("· begun in another app, the person comes to Ambo"); a.say(["do": "takes", "on": false]); usleep(200_000); key(); sleep(3)
 a.levels = []; a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 2.5, "since its beginning")
 sleep(2)
+print("· begun again before the last text is there"); a.say(["do": "stop"]); _ = a.wait("reading"); a.levels = []; usleep(400_000); a.say(["do": "start"])
+d = a.wait("recording"); if (d["seconds"] as? Double ?? 9) < 1 { _ = a.wait("text"); d = a.wait("recording") }   // shown again after the text of the one before
+sleep(3)
 print("· Ambo gone and back"); a.close(); sleep(1); a = Ambo(); _ = a.wait("ready"); a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 5, "still the same recording")
 sleep(1); a.say(["do": "stop"]); _ = a.wait("reading"); d = a.wait("text"); ok(!(d["text"] as? String ?? "").isEmpty, "\(d["text"] ?? "")")
 print(fails, "failed"); exit(fails == 0 ? 0 : 1)

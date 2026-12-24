@@ -198,9 +198,9 @@ enum KeepMenu {
     // transcribes them (rescued), and with a text they are in the list; one that brings the engine down is not tried twice.
     func takeUnfinished(model: String, language: String?) -> [Recording] {
         var taken: [Recording] = []
-        for (url, samples, at) in Unfinished.left() {
+        for (url, samples, at, withheld) in Unfinished.left() {
             let kept = addCancelled(samples: samples, model: model, language: language, said: at)
-            if let kept { taken.append(kept) }
+            if let kept, !withheld { taken.append(kept) }   // over a password field: its sound alone
             // Too short to miss or history off: nothing to wait for. Not kept for another reason: tried again at the next launch.
             if kept != nil || !keeps(samples) { Unfinished.remove(url) }
         }
@@ -208,32 +208,41 @@ enum KeepMenu {
     }
 
     // Those whose text is still to be made, the ones an earlier launch did not get to included: it ended before a model was there, or
-    // in the middle of the reading. Each is struck off as its reading begins (trying) and put back only if that was cut short.
-    private nonisolated static let waitingKey = "rescue", waitingLock = NSLock()   // nosemgrep (the name of a settings key, not a secret)
+    // in the middle of the reading. Each is tried twice at most (trying): one that brings the engine down would do so for good, and
+    // the first end may have been a power cut's.
+    private nonisolated static let waitingKey = "rescue", waitingLock = NSLock()   // nosemgrep (the name of a settings key, not a secret). ids; «!» after one that was begun
     private nonisolated static func waiting(_ change: (inout [String]) -> Void) {
         waitingLock.lock(); defer { waitingLock.unlock() }
         var ids = UserDefaults.standard.stringArray(forKey: waitingKey) ?? []
         change(&ids)
         if ids.isEmpty { UserDefaults.standard.removeObject(forKey: waitingKey) } else { UserDefaults.standard.set(ids, forKey: waitingKey) }
     }
-    nonisolated static func trying(_ id: String) { waiting { $0.removeAll { $0 == id } } }
-    nonisolated static func tryLater(_ id: String) { waiting { if !$0.contains(id) { $0.append(id) } } }
+    nonisolated static func trying(_ id: String) {
+        waiting { ids in
+            let second = ids.contains(id + "!")
+            ids.removeAll { $0 == id || $0 == id + "!" }
+            if !second { ids.append(id + "!") }
+        }
+    }
+    /// Its reading was not to blame for the end: it counts as not begun.
+    nonisolated static func tryLater(_ id: String) { waiting { $0.removeAll { $0 == id || $0 == id + "!" }; $0.append(id) } }
+    nonisolated static func tried(_ id: String) { waiting { $0.removeAll { $0 == id || $0 == id + "!" } } }
     func waitingForText(_ taken: [Recording]) -> [Recording] {
         var rs: [Recording] = []
         guard context != nil else { return rs }   // a store that does not open says nothing of who waits
         History.waiting { ids in
-            let all = Set(ids + taken.compactMap { $0.id?.uuidString })
-            rs = trash().filter { $0.notTranscribed && all.contains($0.id?.uuidString ?? "") }
-            ids = rs.compactMap { $0.id?.uuidString }
+            let all = ids + taken.compactMap { $0.id?.uuidString }
+            rs = trash().filter { r in r.notTranscribed && all.contains { $0.hasPrefix(r.id?.uuidString ?? "-") } }
+            ids = all.filter { id in rs.contains { id.hasPrefix($0.id?.uuidString ?? "-") } }
         }
         return rs
     }
 
     // The text of a rescued one: out of Recently Deleted, into the list, at the time it was said.
     // false: it was erased, or already has a text, while it was being read.
-    func rescued(_ r: Recording, text: String) -> Bool {
+    func rescued(_ r: Recording, text: String, model: String?) -> Bool {
         guard r.managedObjectContext != nil, !r.isDeleted, r.text == nil else { return false }
-        r.text = text
+        r.text = text; r.model = model
         return recover([r])
     }
 

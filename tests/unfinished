@@ -43,10 +43,14 @@ check("a slip of the key is not kept and not left", h.takeUnfinished(model: "m",
 // Recovered long after it was said, then transcribed again: the period counts from the recovery.
 let waits = h.waitingForText([r]).count, again = h.waitingForText([]).count, id = r.id!.uuidString
 check("its text is waited for at every launch until its reading begins", waits == 1 && again == 1)
-History.trying(id); check("begun, it is not tried at the next", h.waitingForText([]).isEmpty)
-History.tryLater(id); check("cut short, it is", h.waitingForText([]).count == 1)
-check("the text lands in the list", h.rescued(r, text: "said") && h.all().count == 1 && h.waitingForText([]).isEmpty)
-check("a text already there stays", !h.rescued(r, text: "other") && r.text == "said")
+History.trying(id); check("begun once, it is tried once more", h.waitingForText([]).count == 1)
+History.trying(id); check("begun twice, never", h.waitingForText([]).isEmpty)
+History.tryLater(id); History.trying(id); check("cut short, it counts as not begun", h.waitingForText([]).count == 1)
+let quiet = Unfinished(); quiet.append(sound); quiet.withheld(true); quiet.settle(); let left0 = unfinishedFolder.appendingPathComponent("y.pcm"); try! fm.copyItem(at: quiet.url, to: left0); quiet.discard(); quiet.settle()
+check("said over a password field: its sound is kept, no text is made", h.takeUnfinished(model: "m", language: nil).isEmpty && h.trash().count == 2 && files().isEmpty)
+h.erase(h.trash().filter { $0.id != r.id })
+check("the text lands in the list", h.rescued(r, text: "said", model: "m") && h.all().count == 1 && h.waitingForText([]).isEmpty)
+check("a text already there stays", !h.rescued(r, text: "other", model: "m") && r.text == "said")
 r.created = Date().addingTimeInterval(-90 * 86400); h.recover([r]); h.edit(r, text: "words"); h.purge()
 check("a recovered recording outlives the purge", h.all().count == 1)
 var landed = false

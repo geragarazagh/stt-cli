@@ -35,6 +35,15 @@ func microphoneAccess() -> AVAuthorizationStatus {
     return AVCaptureDevice.authorizationStatus(for: .audio)
 }
 
+// A password field is active (macOS's Secure Input is on). For the test copy a setting says so: a real one would stop the keys of
+// the person at this Mac.
+func passwordField() -> Bool {
+    #if TESTCOPY
+    if UserDefaults.standard.bool(forKey: "testPassword") { return true }
+    #endif
+    return IsSecureEventInputEnabled()
+}
+
 // A new engine for every recording: it picks up whatever input device is the system default right now.
 // During a call the other side is recorded too (call.swift): from the start when a call is on, or from the moment one
 // starts. A call that starts mid-recording reconfigures the microphone and stops the engine; it is started again and the
@@ -275,7 +284,7 @@ final class Recorder {
         lock.lock(); let mic = samples; samples = []; lock.unlock()   // nothing said stays here until the next recording
         callMissed = nil
         guard #available(macOS 14.2, *), let call = other as? SystemAudio else {
-            if otherRefused > 0 { callMissed = .refused }
+            if otherRefused > 2 { callMissed = .refused }
             return mic
         }
         other = nil
@@ -567,6 +576,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     weak var link: AmboLink?   // the one this recording is for; nil: the text is pasted
     var amboTimer: Timer?   // says how loud it is
     var numbers = 0         // recordings are numbered for reading ahead
+    var leftTimes = 0       // how often Ambo went from under a recording
     let control = Control()
     let recorder = Recorder()
     let mute = Mute()
@@ -594,7 +604,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func readingEnded(_ r: Recording?) { working -= 1; dictating -= 1 }
     // The words are not lost with the reading: the sound waits in Recently Deleted.
     func notRead(_ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?, _ error: Error) {
-        lastText = "no text: the reading failed"
+        lastText = "no text: the reading failed"; lastLost = true
         let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)
         History.shared.settle(saved, pcm, kept: kept)
         notRead(error, kept)
@@ -605,7 +615,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
     private func sayWithheld(_ kept: Recording?) {
         NSSound.beep()   // as for a silent microphone: a whole dictation went nowhere, and nothing else would show it
-        lastText = "withheld: a password field was active"
+        lastText = "withheld: a password field was active"; lastLost = true
         let id = kept?.id?.uuidString ?? ""
         report(L("A password field is active"), L("The text was not pasted or copied.") + (kept == nil ? "" : " The sound is in Recently Deleted: \(cliName) history recover \(id), then \(cliName) history again \(id)"))
     }
@@ -885,6 +895,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         ]
         if let m = downloading { d["downloading"] = m.id; d["downloadProgress"] = (progress * 100).rounded() / 100 }
         let time = ISO8601DateFormatter()
+        if lastLost { d["lastDictationLost"] = true }
         if let lastText { d["lastDictation"] = "\(time.string(from: lastTextAt)) \(lastText)" }
         if let p = lastProblem { d["lastProblem"] = p.text; d["lastProblemAt"] = time.string(from: p.time) }
         if !earlierProblems.isEmpty { d["earlierProblems"] = earlierProblems.map { "\(time.string(from: $0.time)) \($0.text.prefix(300))" } }
@@ -974,7 +985,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func deleteModel(_ name: String) -> String {
         guard let m = modelNamed(name) else { return "No model «\(name)»." }
         guard m.isHere else { return "\(m.title) is not downloaded." }
-        if m.id == current?.id, recording || stopping || dictating > 0 { return "\(m.title) is in use: a dictation is being made." }
+        if m.id == current?.id, recording || stopping || working > 0 { return "\(m.title) is in use: a text is being made." }
         if m.id == current?.id {
             UserDefaults.standard.removeObject(forKey: "model")
             let engine = self.engine
@@ -1001,19 +1012,20 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let rs = toRescue; toRescue = []
         for r in rs {
             guard let u = r.audioURL, let id = r.id?.uuidString else { continue }
-            let engine = self.engine
+            let engine = self.engine, model = current?.id
             working += 1
             engine.queue.async {
-                History.trying(id)   // first: one that brings the engine down is not tried twice
+                History.trying(id)
                 let result = Result { try engine.transcribe(try readMedia(u)) { _ in engine.letOthersThrough(); return true } }
                 if case .failure(Failure.stopped) = result { History.tryLater(id) }   // STT is ending: at the next launch
                 DispatchQueue.main.async {
                     self.working -= 1
                     switch result {
                     case .success(let text) where !text.isEmpty:
-                        guard History.shared.rescued(r, text: text) else { return }
+                        defer { if r.text != nil || r.managedObjectContext == nil { History.tried(id) } }
+                        guard History.shared.rescued(r, text: text, model: model) else { return }
                         report("A dictation cut off when STT last ended was transcribed", "it is in \(cliName) history")
-                    case .success: report("No speech found in a dictation cut off when STT last ended", "its sound is in \(cliName) history deleted")
+                    case .success: History.tried(id); report("No speech found in a dictation cut off when STT last ended", "its sound is in \(cliName) history deleted")
                     case .failure(Failure.stopped): break
                     case .failure(Failure.noModel): History.tryLater(id); self.toRescue.append(r)
                     case .failure(let e): report("A dictation cut off when STT last ended could not be transcribed", "\(e) Its sound is in \(cliName) history deleted: \(cliName) history again \(id)")
@@ -1215,6 +1227,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let more = recorder.since(unfinishedTo)
         unfinishedTo += more.count
         u.append(more)
+        u.withheld(link == nil && passwordField())
     }
     // The recording has ended: the whole of it, until its text is made.
     private func writtenDown(_ pcm: [Float], call: Bool) -> Unfinished? {
@@ -1292,7 +1305,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             report(why, L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
         }
         // At the press: where the person wants the text, and whether that is a password field.
-        let front = why != nil ? Self.nobody : Self.front, field = why == nil && IsSecureEventInputEnabled()
+        let front = why != nil ? Self.nobody : Self.front, field = why == nil && passwordField()
         recording = false
         stopping = true
         link?.say(["is": "reading"])   // at the press, not after the tail: the wave stands still at once
@@ -1311,20 +1324,22 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             if dead { saved?.discard(); noSound(name); return }
             if let l = link {
+                saved?.withheld(false)
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
             } else if field {   // said to Ambo, it goes into Ambo's own field: no password field takes part in it
                 withhold(pcm, saved: saved)
-            } else { transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters()) }
+            } else { saved?.withheld(false); transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters()) }
         }
     }
 
     // Ended over a password field (macOS's Secure Input is on): neither pasted nor copied, where any app could read it, nor put into
     // the list, and not erased either (his word 2026-12-24; until then the whole dictation was): some apps hold Secure Input for a
     // while after their password field, and a terminal's Secure Keyboard Entry always. Its sound goes to Recently Deleted, without a
-    // text, since a password said aloud would stand there written out. A Stop Recording action gets nothing.
+    // text, since a password said aloud would stand there written out (with history off nothing is kept, as ever). A Stop Recording action gets nothing.
     private func withhold(_ pcm: [Float], saved: Unfinished?) {
         forget(recordingNumber)
         handOut("")
+        saved?.withheld(true)
         let kept = History.shared.addCancelled(samples: pcm, model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         History.shared.settle(saved, pcm, kept: kept)
         sayWithheld(kept)
@@ -1333,12 +1348,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // Whether its sound is kept.
     func noSpeech(_ pcm: [Float], _ m: ASRModel?, _ language: String?) -> Bool {
         let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language) != nil
+        lastText = "no text: no speech was found"; lastLost = true
         report("No speech found", kept ? "the sound is in Recently Deleted: \(cliName) history deleted" : "")
         return kept
     }
 
     // A history that takes nothing was found out only by missing it.
-    func notKept() { report("The history could not be written", "the text is not in it; its sound is kept in \(unfinishedFolder.path) and tried again at the next launch") }
+    // `copy`: there is one on disk (none of what came from a phone).
+    func notKept(copy: Bool) { report("The history could not be written", "the text is not in it" + (copy ? "; its sound is kept in \(unfinishedFolder.path) and tried again at the next launch" : "")) }
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends.
     func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void]) {
@@ -1352,7 +1369,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     self.deliver(text, into: front)
                     self.handOut(text, to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
-                    if text.isEmpty { self.lastText = "no text: no speech was found" }
+                    if text.isEmpty { self.lastText = "no text: no speech was found" }   // under 5 s, a slip of the key
                     var lost = false
                     if text.isEmpty, pcm.count >= 5 * 16000 {
                         lost = !self.noSpeech(pcm, m, language)
@@ -1360,14 +1377,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     }
                     History.shared.add(text: text, samples: pcm, model: m?.id ?? "", language: language) { r in
                         // Not taken by the history (a full disk, a damaged store): the copy waits for the next launch.
-                        if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() } else { self.notKept() }
+                        if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() } else { self.notKept(copy: saved != nil) }
                         self.working -= 1; self.dictating -= 1
                     }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.working -= 1; self.dictating -= 1
-                    self.lastText = "no text: the reading failed"
+                    self.lastText = "no text: the reading failed"; self.lastLost = true
                     self.handOut("", to: waiters)
                     // The words are not lost with the reading: the sound waits in Recently Deleted.
                     let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)
@@ -1390,6 +1407,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     var isRecording: Bool { recording || stopping }
     var isStopping: Bool { stopping }
+    var isMakingText: Bool { stopping || dictating > 0 }
 
     // As a press of the key, when nothing is recording yet. nil: recording.
     func startFromOutside() -> LocalizedStringResource? {
@@ -1442,7 +1460,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return p == ProcessInfo.processInfo.processIdentifier ? nil : p
     }
     private var lastTextAt = Date()
-    var lastText: String? { didSet { lastTextAt = Date() } }   // where the last dictation's text went, for `status`: nothing on the screen says it
+    var lastLost = false   // a whole dictation gave none
+    var lastText: String? { didSet { lastTextAt = Date(); lastLost = false } }   // where the last dictation's text went, for `status`: nothing on the screen says it
     @discardableResult func deliver(_ text: String, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
         // Ended by itself (finish): nobody asked for it here. The history has it, or the clipboard.
@@ -1451,7 +1470,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             if History.shared.keep == .never { copyOut(text, always: true) }
             return true
         }
-        let elsewhere = into != nil && Self.front != into || IsSecureEventInputEnabled()
+        let elsewhere = into != nil && Self.front != into || passwordField()
         let paste = pasteboard == .general && isOn("paste", true) && !elsewhere
         // Neither pasted nor in the history: the one place left.
         let copy = isOn("copyText", true) || elsewhere && isOn("paste", true) || History.shared.keep == .never && !paste
@@ -1516,7 +1535,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     let quitting = Flag()
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
         quitting.now = true
-        if recording { finishByKey() }
+        if recording { finish() }   // not as by the key: «stt-cli stop» in a terminal is no place for words said to Ambo
         func done() -> Bool { !stopping && dictating == 0 && restore == nil }
         guard !done() else { return .terminateNow }
         let end = Date().addingTimeInterval(120)

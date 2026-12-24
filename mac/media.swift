@@ -26,7 +26,11 @@ private func read<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySel
 
 final class Mute {
     private var device: AudioObjectID?
-    private let flag = "mutedByApp"   // survives a crash: the next launch gives the sound back, to the device that was muted
+    private let flag = "mutedByApp"   // survives a crash: the next launch gives the sound back, to the devices that were muted
+    private var left: [String] {   // by their names; one that went away muted waits here till it is back
+        get { UserDefaults.standard.stringArray(forKey: flag) ?? UserDefaults.standard.string(forKey: flag).map { [$0] } ?? [] }
+        set { if newValue.isEmpty { UserDefaults.standard.removeObject(forKey: flag) } else { UserDefaults.standard.set(newValue, forKey: flag) } }
+    }
     private func name(_ d: AudioObjectID) -> String? {
         read(d, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, nil as Unmanaged<CFString>?).flatMap { $0?.takeRetainedValue() as String? }
     }
@@ -50,23 +54,20 @@ final class Mute {
         guard device == nil, let d = output,
               read(d, kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, UInt32(0)) == 0, set(d, true) else { return }
         device = d
-        if let uid = name(d) { UserDefaults.standard.set(uid, forKey: flag) } else { UserDefaults.standard.set(true, forKey: flag) }
+        if let uid = name(d), !left.contains(uid) { left.append(uid) }
     }
 
     func off() {
         guard let d = device else { return }
         device = nil
         // Disconnected meanwhile, it comes back as muted as it went: the flag stays, for the next recording or launch to see to it.
-        if set(d, false) { UserDefaults.standard.removeObject(forKey: flag) }
+        let uid = name(d)
+        if set(d, false), let uid { left.removeAll { $0 == uid } }
     }
 
     func recoverAfterCrash() {
-        guard let was = UserDefaults.standard.object(forKey: flag) else { return }
-        // By its name; not connected now, it waits for a launch when it is, and no other device is touched. A version before
-        // this one wrote only that something was muted.
-        if let uid = was as? String { guard let d = device(named: uid) else { return }; _ = set(d, false) }
-        else if let d = output { _ = set(d, false) }
-        UserDefaults.standard.removeObject(forKey: flag)
+        // By its name; not connected now, it waits until it is, and no other device is touched.
+        left = left.filter { uid in device(named: uid).map { !set($0, false) } ?? true }
     }
 }
 

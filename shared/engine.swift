@@ -205,8 +205,8 @@ final class Engine: @unchecked Sendable {
                         continue
                     }
                     // In place of a text the model could not end, a whole one: not the few words it stops after («Vielen Dank.»), nor much
-                    // less than was already read, unless that was a loop.
-                    let whole = cut && !collapsed(again.text, seconds: seconds) && (looped(run.text) || again.text.count * 3 >= run.text.count * 2)
+                    // less than was already read, unless that was a loop or no words.
+                    let whole = cut && !collapsed(again.text, seconds: seconds) && (looped(run.text) || broken || again.text.count * 3 >= run.text.count * 2)
                     if clean, !againCut, whole || !cut && (broken || looped(run.text)) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { (run, cut) = (again, false) }
                     if !cut, !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
@@ -300,13 +300,13 @@ final class Engine: @unchecked Sendable {
 
     // The same for words that cannot be said again. A reading that fails (the graphics chip out of memory or reset, a model that did
     // not load at launch) is tried once more, whole, with the model loaded afresh: with history off nothing else keeps the sound.
-    // `model`: its file, for an engine that has none loaded.
+    // `model`: its file; nil, the one loaded last.
     func transcribeSurely(_ pcm: [Float], recording: Int, model file: String?) throws -> String {
         do {
             if !loaded, let file { try load(path: file) }
             return try transcribe(pcm, recording: recording)
         } catch {
-            guard !givenUp, let again = path ?? file, FileManager.default.fileExists(atPath: again) else { throw error }
+            guard !givenUp, let again = file ?? path, FileManager.default.fileExists(atPath: again) else { throw error }
             try load(path: again)
             return try transcribe(pcm)
         }
@@ -427,8 +427,8 @@ private let repeats = try! NSRegularExpression(pattern: #"(?<!\w)((?:\w+[,.!?…
 private let credits = try! NSRegularExpression(pattern: [
     // «Субтитры сделал DimaTorzok», «Редактор субтитров А.Семкин Корректор А.Егорова», «Untertitel von Stephanie Geiges»
     #"(?:^|(?<=[\s,;:]))(?:Субтит(?:ры|ри)\s+(?:сделал|создавал|подогнал|делал|подготовил|зробив|створив)|Редактор\s+субтитров"#,
-    // in German every noun has its capital: «Mir gefallen die Untertitel von Netflix.» is speech, so only after a mark or at the start
-    #"|(?<![^\s.!?…,;:]\s)Untertitel(?:ung)?\s+von|Sous-titr(?:es|age)\s+(?:réalisés\s+par|par|ST'?))"#,
+    // in German every noun has its capital: «Mir gefallen die Untertitel von Netflix.» is speech, so after a mark or at the start, or before a name and a surname
+    #"|(?<![^\s.!?…,;:]\s)Untertitel(?:ung)?\s+von|Untertitel(?:ung)?\s+von(?=\s+\p{Lu}\S*\s+\p{Lu})|Sous-titr(?:es|age)\s+(?:réalisés\s+par|par|ST'?))"#,
     #"(?![\p{L}])(?:\s*(?:\p{Lu}[\p{L}\p{N}.'’-]*|\d+|&))*[.!…]*\s*$"#,
     // the broadcasters' own, whatever follows to the end of the sentence
     #"|(?:^|(?<=[\s,;:]))(?:Untertitel(?:ung)?\s+(?:im\s+Auftrag\s+des\s+ZDF|des\s+ZDF|der\s+Amara)|Sous-titrage\s+(?:ST'|Société))(?:[^.!?…]|\.org)*[.!…]*\s*$"#,

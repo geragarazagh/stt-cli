@@ -801,11 +801,11 @@ func keepWord(_ k: Keep) -> String {
         guard tail.isEmpty else { fail(usage) }
         // The text still being made is the last one: an older one was printed in its place, and passed for it in a script.
         var state = appState()
-        if state?["transcribing"] as? Bool == true { _ = wait(600) { state = appState(); return state?["transcribing"] as? Bool != true } }
+        if state?["transcribing"] as? Bool == true {
+            guard wait(600, { state = appState(); return state?["transcribing"] as? Bool != true }) else { fail("The last dictation is still being read.") }
+        }
         let r = History.shared.all().first { !($0.text ?? "").isEmpty }
-        // «2026-12-24T03:41:11Z no text: …», later than the newest there is.
-        if let last = (state?["lastDictation"] as? String)?.split(separator: " ", maxSplits: 1), last.count == 2, last[1].hasPrefix("no text") || last[1].hasPrefix("withheld"),
-           let at = ISO8601DateFormatter().date(from: String(last[0])), at >= r?.created ?? .distantPast { fail("The last dictation has no text (\(last[1])).") }
+        if state?["lastDictationLost"] as? Bool == true { fail("The last dictation has no text: \(state?["lastDictation"] as? String ?? "")") }
         guard let r else { fail(Keep(cliDefaults.string(forKey: Keep.key)) == .never ? "Nothing is kept: \(cliName) keep is never." : "The history is empty.") }
         print(printableLines(r.text ?? "")); exit(0)
     default:
