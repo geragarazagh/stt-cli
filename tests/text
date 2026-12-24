@@ -55,7 +55,7 @@ check(read([("", false), ("Спасибо.", false)]), "")   // noise
 check(read([("Продолжение следует...", false), (full, false)]), full)   // a film's credit in the place of speech
 check(read([("Продолжение следует...", false)]), "")
 check(read([("", false), ("Привет, как дела? Всё хорошо, спасибо.", false), ("Привет, как дела? Всё хорошо, спасибо.", false), ("", false)]), "")   // the prompt's own example, said back over noise
-// The voice detector hears a low voice louder; an ordinary one, silence and a few words in a long silence as they are.
+// The voice detector hears a low voice louder too; an ordinary one, silence and a few words in a long silence only as they are.
 func tone(_ level: Float, _ tenths: Int) -> [Float] { (0..<tenths * 1600).map { $0 % 2 == 0 ? level : -level } }
 check("\(Engine.audible(tone(0.002, 40))!.max()! > 0.04)", "true")
 check("\(Engine.audible(tone(0.05, 40)) == nil)", "true")
@@ -63,6 +63,11 @@ check("\(Engine.audible(tone(0, 40)) == nil)", "true")
 check("\(Engine.audible(tone(0.0003, 600) + tone(0.05, 15)) == nil)", "true")
 check("\(Engine.audible(tone(0.002, 60) + tone(0.5, 2))![0] > 0.04)", "true")   // a knock hides nothing
 check("\(Engine.audible([0.002])!.count)", "1")
+// What either copy gave is kept: a word with its ends, the low voice beside it; nothing joined grows past the longest piece.
+check("\(Engine.both([100..<200], [120..<180, 300..<400], longest: 1000))", "[Range(100..<200), Range(300..<400)]")
+check("\(Engine.both([100..<200, 500..<600], [150..<250], longest: 1000))", "[Range(100..<250), Range(500..<600)]")
+check("\(Engine.both([0..<900, 900..<1500], [100..<1000], longest: 1000))", "[Range(0..<1000), Range(1000..<1500)]")
+check("\(Engine.both([], [1..<2], longest: 10)) \(Engine.both([1..<2], [], longest: 10))", "[Range(1..<2)] [Range(1..<2)]")
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 SWIFT
 marks=; [ -f shared/marks.swift ] && marks=shared/marks.swift
