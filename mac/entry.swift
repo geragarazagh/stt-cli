@@ -818,7 +818,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // The switches of the window, by the names `stt-cli` uses, and their defaults there.
     static let switches: [String: (key: String, standard: Bool)] = [
         "pause-media": ("pauseMedia", false), "mute-sound": ("mute", false), "paste-text": ("paste", true),
-        "copy-text": ("copyText", true), "subtitles": ("subtitles", false)]
+        "copy-text": ("copyText", true)]
 
     // A command from stt-cli (cli.swift, Control): "ok …" or the reason it was not done.
     func command(_ c: [String]) -> String {

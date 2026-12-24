@@ -16,7 +16,7 @@
 //   login on|off, start, stop, update  Open at Login, Quit, Check for Updates… (as HoldQ's CLI edition)
 //   model [NAME | cancel | delete NAME], models [--json], language [CODE | auto | --list]
 //   key [KEY], cancel-key [KEY]        the Recording and Cancel Recording key buttons
-//   paste-text | copy-text | pause-media | mute-sound | subtitles [on|off]
+//   paste-text | copy-text | pause-media | mute-sound [on|off]
 //   keep [never|1-day|7-days|30-days|1-year|forever] [--yes]      the History menu
 //   restore-words, restore-pairs       the Dictionary window's two Restore buttons
 //   history [N] [--search Q] [--json], history deleted [N] [--json], history delete|recover|erase ID..., history erase --all,
@@ -130,7 +130,6 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) key [KEY] | cancel-key [KEY]                prints or sets the recording / cancel key (opt+cmd+space, cmd+esc)
            \(cliName) paste-text|copy-text [on|off]               after recognition: paste into the app in front / leave on the clipboard
            \(cliName) pause-media|mute-sound [on|off]             while recording: pause what plays / mute the sound
-           \(cliName) subtitles [on|off]                          the windowed STT's Save Subtitles, synced; here use --srt
            \(cliName) keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
            \(cliName) restore-words | restore-pairs               brings back removed built-in words / replacements
            \(cliName) history [N] [--search QUERY] [--json]       as --history, each line with its ID
@@ -518,7 +517,7 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
 
 
 let newCommands: Set<String> = ["status", "login", "start", "stop", "update", "models", "model", "language", "key", "cancel-key",
-                                "paste-text", "copy-text", "pause-media", "mute-sound", "subtitles", "keep", "restore-words",
+                                "paste-text", "copy-text", "pause-media", "mute-sound", "keep", "restore-words",
                                 "restore-pairs", "history", "last"]
 
 // Distributed notifications between stt-cli update and the running app (updates.swift answers them).
@@ -782,7 +781,7 @@ func keepWord(_ k: Keep) -> String {
         }
         // «opt+cmd+space» or «opt cmd space»: the words are one key.
         say([cmd, tail.joined(separator: "+")])
-    case "paste-text", "copy-text", "pause-media", "mute-sound", "subtitles":
+    case "paste-text", "copy-text", "pause-media", "mute-sound":
         guard let s = App.switches[cmd] else { fail(usage) }
         if tail.isEmpty { print(onOff(s.key, s.standard) ? "on" : "off"); exit(0) }
         guard tail.count == 1, ["on", "off"].contains(tail[0]) else { fail(usage) }
