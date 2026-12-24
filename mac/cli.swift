@@ -805,7 +805,7 @@ func keepWord(_ k: Keep) -> String {
             guard wait(600, { state = appState(); return state?["transcribing"] as? Bool != true }) else { fail("The last dictation is still being read.") }
         }
         let r = History.shared.all().first { !($0.text ?? "").isEmpty }
-        if state?["lastDictationLost"] as? Bool == true { fail("The last dictation has no text: \(state?["lastDictation"] as? String ?? "")") }
+        if state?["lastDictationLost"] as? Bool == true { fail("The text of the last dictation is not in the history: \(state?["lastDictation"] as? String ?? "")") }
         guard let r else { fail(Keep(cliDefaults.string(forKey: Keep.key)) == .never ? "Nothing is kept: \(cliName) keep is never." : "The history is empty.") }
         print(printableLines(r.text ?? "")); exit(0)
     default:
