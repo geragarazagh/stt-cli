@@ -692,7 +692,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func syncTapState() {
         guard let state = currentTapState else { return }
         keyTap?.update(state: state)
-        // Only the event tap cancels: without it (no Accessibility) STT has no cancel key to tell the others about.
+        // Only with the event tap at work is there a cancel key, its own or, over a password field, the hot key beside it: without
+        // Accessibility there is none to tell the others about.
         RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
         keys.holdCancel(state.isRecording && keyTap != nil ? state.cancelKey : nil)
     }
