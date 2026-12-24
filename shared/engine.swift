@@ -113,7 +113,7 @@ final class Engine: @unchecked Sendable {
 
     var loaded: Bool { session != nil }
 
-    private var path: String?   // of the model loaded last
+    private(set) var path: String?   // of the model loaded last; after a reading, of the one that made its text
 
     func load(path: String, vadPath: String? = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) throws {
         session = nil; model = nil; aheads = [:]
@@ -194,11 +194,16 @@ final class Engine: @unchecked Sendable {
             // ten or twenty readings of the same sound (2026-12-24), and the words were gone without a sign. The same run again, prompt and
             // all, mostly brings them; then without the prompt. Over noise, where nothing is the right answer, that one invents a few words
             // («Thank you.»), so a text counts only with as many letters as speech of that length has, and without the prompt with thirty at least.
-            for retry in 0..<4 where isWhisper && piece.count >= 3 * 16000 && !cut && run.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            // A film's credit alone («Продолжение следует...») is nothing too: it is dropped below. The language is left to the model, as at the
+            // first try: told the one of an earlier piece, it writes other speech in that.
+            func nothing(_ t: String) -> Bool { dropCredits(t.trimmingCharacters(in: .whitespacesAndNewlines)).isEmpty }
+            for retry in 0..<4 where isWhisper && piece.count >= 3 * 16000 && !cut && nothing(run.text) {
                 let o = retry < 2 ? options(forced ?? p.heard ?? language, after: p.text)
-                    : RunOptions(language: forced ?? p.heard, family: .whisper(WhisperRunOptions(temperature: retry == 2 ? nil : 0.2, temperatureInc: 0, seed: retry == 2 ? nil : 1)))
+                    : RunOptions(language: forced, family: .whisper(WhisperRunOptions(temperature: retry == 2 ? nil : 0.2, temperatureInc: 0, seed: retry == 2 ? nil : 1)))
                 let (again, againCut) = try whole(session, piece, options: o)
-                if !againCut, !again.text.trimmingCharacters(in: .whitespaces).isEmpty, retry < 2 || again.text.count >= 30, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
+                // The prompt said back («Hello, how are you?», its example of punctuation) is what noise brings with it.
+                let echo = retry < 2 && prompt(forced ?? p.heard ?? language, after: p.text).contains(again.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                if !againCut, !nothing(again.text), !echo, retry < 2 || again.text.count >= 30, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
             }
             if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
                 let tier = { (t: Float?) in RunOptions(language: self.forced, family: .whisper(WhisperRunOptions(
@@ -313,7 +318,7 @@ final class Engine: @unchecked Sendable {
     // `model`: its file; nil, the one loaded last.
     func transcribeSurely(_ pcm: [Float], recording: Int, model file: String?) throws -> String {
         do {
-            if !loaded, let file { try load(path: file) }
+            if let file, !loaded || path != file { try load(path: file) }   // another one read the last dictation in its place (below)
             return try transcribe(pcm, recording: recording)
         } catch {
             // The model asked for, then the last one that worked: words by another model are worth more than none.
@@ -368,12 +373,30 @@ final class Engine: @unchecked Sendable {
     // A stretch of speech inside a piece: where it starts in the piece, where it came from in the sound, how long it is.
     typealias Stretch = (at: Int, from: Int, count: Int)
 
+    // What the voice detector listens to: a low voice made louder. It goes by loudness too, and from a microphone turned low it took
+    // whole sentences for silence: 26 of 313 short recordings by strangers (peaks under 0.007), and all of them found once
+    // louder, while 300 clips of noise made as loud gave no more speech than before (2026-12-24). The measure is the tenth of a second
+    // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice, and a few words in a long
+    // silence are not blown up with it. The model itself gets the sound as it was: it evens it out.
+    static func audible(_ pcm: [Float]) -> [Float] {
+        let tenth = 1600
+        var loud = stride(from: 0, to: max(1, pcm.count - tenth + 1), by: tenth).map { i -> Float in
+            var sum: Float = 0
+            for x in pcm[i..<min(i + tenth, pcm.count)] { sum += x * x }
+            return (sum / Float(tenth)).squareRoot()
+        }
+        loud.sort()
+        guard let level = loud.isEmpty ? nil : loud[loud.count - 1 - min(loud.count / 20, 10)], level > 0, level < 0.01 else { return pcm }
+        let gain = min(0.05 / level, 100)
+        return pcm.map { max(-1, min(1, $0 * gain)) }
+    }
+
     // Speech only, in pieces of at most about 30 s, cut at pauses. A pause inside a piece is kept up to 0.3 s.
     private func pieces(_ pcm: [Float]) throws -> [([Float], [Stretch])] {
         guard !pcm.isEmpty else { return [] }
         guard let vad else { return [(pcm, [(0, 0, pcm.count)])] }
         let rate = 16000, target = 30 * rate, gap = rate * 3 / 10
-        let found = try vad.run(pcm, options: VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)).segments
+        let found = try vad.run(Self.audible(pcm), options: VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)).segments
         var out: [([Float], [Stretch])] = [], cur: [Float] = [], map: [Stretch] = []
         for s in found {
             let a = max(0, Int(s.startSample)), b = min(pcm.count, Int(s.endSample))

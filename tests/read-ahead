@@ -37,7 +37,7 @@ final class Session { func run(_ p: [Float], options: RunOptions) throws -> Run 
     log.append(pr + "|" + w.joined(separator: " "))
     let t = w.joined(separator: " ")
     return Run(text: t, language: "ru", segments: [Seg(t0Ms: 0, t1Ms: Int64(p.count / 16), text: t)]) } }
-final class Model { let arch = "whisper"; init(path: String) throws {}; func session() throws -> Session { Session() }
+final class Model { nonisolated(unsafe) static var noLoad = "-"; let arch = "whisper"; init(path: String) throws { if path == Model.noLoad { throw Failure.noModel } }; func session() throws -> Session { Session() }
     func vadSession() throws -> VadSession { VadSession() }; func tokenize(_ s: String) throws -> [Int] { Array(repeating: 0, count: s.count / 3) } }
 final class Store { nonisolated(unsafe) static let shared = Store(); func set(_ v: Any?, _ k: String) {}; func object(_ k: String) -> Any? { nil } }
 SWIFT
@@ -75,6 +75,13 @@ do {
     for at in 0..<log.count { _ = e.readAhead(1, from: 0, Array(pcm[0..<(pcm.count / 2)])); log = []; failAt = at
         if (try? e.transcribeSurely(pcm, recording: 1, model: nil)) != whole { bad += 1; print("NOT AGAIN", at) } }
     failAt = -1; let none = Engine(); if (try? none.transcribeSurely(pcm, recording: 2, model: nil)) != nil { bad += 1; print("NO MODEL") }
+}
+// A model that does not load: the last one that worked reads, is named as the one that did, and gives way as soon as the chosen one loads.
+do {
+    let pcm = [Float](repeating: 5, count: 80000), one = CommandLine.arguments[0], two = "/bin/ls"
+    let e = Engine(); try! e.load(path: one, vadPath: ""); Model.noLoad = two; try? e.load(path: two, vadPath: "")
+    for _ in 0..<2 { if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != one { bad += 1; print("NOT BY THE OTHER") } }
+    Model.noLoad = "-"; if (try? e.transcribeSurely(pcm, recording: 1, model: two)) != "Слово5" || e.path != two { bad += 1; print("STAYED WITH THE OTHER") }
 }
 print("rounds \(runs), pieces read before the stop \(aheadPieces), wrong \(bad)")
 exit(bad > 0 ? 1 : 0)
