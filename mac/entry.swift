@@ -1089,6 +1089,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case "text" where args.count == 2:
             guard args[1].unicodeScalars.count <= 400_000 else { return "Longer than 400 000 characters." }   // three hours of speech are about 200 000
             guard History.shared.edit(rs[0], text: args[1]) else { return "The history could not be written: the text is as it was." }
+            found(rs[0])
             return "ok Text changed."
         case "again" where args.count == 4:
             // Transcribed by stt-cli in its own process with the model asked for (the window's Transcribe Again); the

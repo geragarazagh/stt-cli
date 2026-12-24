@@ -51,7 +51,7 @@ check("a cancelled one stays in Recently Deleted", h.takeUnfinished(model: "m", 
 h.erase(h.trash().filter { $0.id != r.id })
 check("the text lands in the list", h.rescued(r, text: "said", model: "m") && h.all().count == 1 && h.waitingForText([]).isEmpty)
 check("a text already there stays", !h.rescued(r, text: "other", model: "m") && r.text == "said")
-// A clock that jumped (the last purge two days ago and more) erases nothing for an hour; a period chosen now counts at once.
+// A clock that jumped (the last purge more than a day ago) erases nothing for an hour; a period chosen now counts at once.
 let d = UserDefaults.standard; func ago(_ s: Double) -> Date { Date().addingTimeInterval(-s) }
 d.removeObject(forKey: "purgeHeld"); d.removeObject(forKey: "purgedAt")
 h.add(text: "old", samples: sound, model: "m", language: nil); let o = h.all().first { $0.text == "old" }!
