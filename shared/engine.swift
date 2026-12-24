@@ -113,6 +113,8 @@ final class Engine: @unchecked Sendable {
 
     var loaded: Bool { session != nil }
 
+    private var path: String?   // of the model loaded last
+
     func load(path: String, vadPath: String? = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf")) throws {
         session = nil; model = nil; aheads = [:]
         if vad == nil, let vadPath {
@@ -122,6 +124,7 @@ final class Engine: @unchecked Sendable {
         model = try Model(path: path)
         session = try model!.session()
         isWhisper = model!.arch == "whisper"
+        self.path = path
     }
 
     // The native side asserts at exit when a Metal resource is still alive, so everything is let go first.
@@ -201,7 +204,10 @@ final class Engine: @unchecked Sendable {
                         if silent == 3, broken { (run, cut) = (again, false) }
                         continue
                     }
-                    if clean, !againCut, cut || broken || looped(run.text) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { (run, cut) = (again, false) }
+                    // In place of a text the model could not end, a whole one: not the few words it stops after («Vielen Dank.»), nor much
+                    // less than was already read, unless that was a loop.
+                    let whole = cut && !collapsed(again.text, seconds: seconds) && (looped(run.text) || again.text.count * 3 >= run.text.count * 2)
+                    if clean, !againCut, whole || !cut && (broken || looped(run.text)) || again.text.count >= max(2 * run.text.count, run.text.count + 20) { (run, cut) = (again, false) }
                     if !cut, !collapsed(run.text, seconds: seconds), !garbled(run.text, language: said) { break }
                 }
             }
@@ -212,7 +218,7 @@ final class Engine: @unchecked Sendable {
             var t = dropCredits(run.text.trimmingCharacters(in: .whitespacesAndNewlines))
             if cut { t += t.isEmpty ? "[…]" : " […]" }
             // Every piece comes back as if it opened a sentence. Inside a sentence it doesn't, and Latin names keep their capital.
-            if let last = p.text.last, !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic,
+            if let last = p.text.last(where: { !"»”\")]".contains($0) }), !".?!…".contains(last), let first = t.first, first.isUppercase, first.isCyrillic,
                t.dropFirst().first?.isUppercase != true {   // «США», «МВД» stay
                 t = first.lowercased() + t.dropFirst()
             }
@@ -290,6 +296,20 @@ final class Engine: @unchecked Sendable {
         guard var a = aheads.removeValue(forKey: recording), a.done <= pcm.count else { return try transcribe(pcm) }
         try read(shifted(try pieces(Array(pcm[a.done...])), by: a.done), into: &a.progress)
         return finished(a.progress).text
+    }
+
+    // The same for words that cannot be said again. A reading that fails (the graphics chip out of memory or reset, a model that did
+    // not load at launch) is tried once more, whole, with the model loaded afresh: with history off nothing else keeps the sound.
+    // `model`: its file, for an engine that has none loaded.
+    func transcribeSurely(_ pcm: [Float], recording: Int, model file: String?) throws -> String {
+        do {
+            if !loaded, let file { try load(path: file) }
+            return try transcribe(pcm, recording: recording)
+        } catch {
+            guard !givenUp, let again = path ?? file, FileManager.default.fileExists(atPath: again) else { throw error }
+            try load(path: again)
+            return try transcribe(pcm)
+        }
     }
 
     func forgetAhead(_ recording: Int) { aheads[recording] = nil }
@@ -407,7 +427,8 @@ private let repeats = try! NSRegularExpression(pattern: #"(?<!\w)((?:\w+[,.!?…
 private let credits = try! NSRegularExpression(pattern: [
     // «Субтитры сделал DimaTorzok», «Редактор субтитров А.Семкин Корректор А.Егорова», «Untertitel von Stephanie Geiges»
     #"(?:^|(?<=[\s,;:]))(?:Субтит(?:ры|ри)\s+(?:сделал|создавал|подогнал|делал|подготовил|зробив|створив)|Редактор\s+субтитров"#,
-    #"|Untertitel(?:ung)?\s+von|Sous-titr(?:es|age)\s+(?:réalisés\s+par|par|ST'?))"#,
+    // in German every noun has its capital: «Mir gefallen die Untertitel von Netflix.» is speech, so only after a mark or at the start
+    #"|(?<![^\s.!?…,;:]\s)Untertitel(?:ung)?\s+von|Sous-titr(?:es|age)\s+(?:réalisés\s+par|par|ST'?))"#,
     #"(?![\p{L}])(?:\s*(?:\p{Lu}[\p{L}\p{N}.'’-]*|\d+|&))*[.!…]*\s*$"#,
     // the broadcasters' own, whatever follows to the end of the sentence
     #"|(?:^|(?<=[\s,;:]))(?:Untertitel(?:ung)?\s+(?:im\s+Auftrag\s+des\s+ZDF|des\s+ZDF|der\s+Amara)|Sous-titrage\s+(?:ST'|Société))(?:[^.!?…]|\.org)*[.!…]*\s*$"#,

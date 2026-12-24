@@ -68,6 +68,14 @@ for round in 0..<60 {
     _ = f.readAhead(8, from: 0, pcm); if try! f.transcribe(pcm, recording: 9) != whole { bad += 1; print("LEAK") }
     _ = f.readAhead(10, from: 0, pcm); f.forced = "uk"; f.forced = nil; if try! f.transcribe(pcm, recording: 10) != whole { bad += 1; print("FORCED") }
 }
+// A reading that fails once is made again, whole, with the model loaded afresh; one that fails twice is an error.
+do {
+    let pcm = (0..<90).flatMap { [Float](repeating: Float($0 + 1), count: 8000) + [Float](repeating: 0, count: 8000) }, file = CommandLine.arguments[0]
+    let e = Engine(); try! e.load(path: file, vadPath: ""); log = []; let whole = try! e.transcribe(pcm)
+    for at in 0..<log.count { _ = e.readAhead(1, from: 0, Array(pcm[0..<(pcm.count / 2)])); log = []; failAt = at
+        if (try? e.transcribeSurely(pcm, recording: 1, model: nil)) != whole { bad += 1; print("NOT AGAIN", at) } }
+    failAt = -1; let none = Engine(); if (try? none.transcribeSurely(pcm, recording: 2, model: nil)) != nil { bad += 1; print("NO MODEL") }
+}
 print("rounds \(runs), pieces read before the stop \(aheadPieces), wrong \(bad)")
 exit(bad > 0 ? 1 : 0)
 SWIFT

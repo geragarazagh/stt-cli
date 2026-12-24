@@ -42,6 +42,10 @@ func read(_ a: [(String, Bool)]) -> String {
 let long = "Первая половина сказанного и ещё немного слов", full = long + " и всё остальное до конца."
 check(read([(long, true), (full, false)]), full)
 check(read([(long, true)]), long + " […]")
+check(read([(long, true), ("Спасибо.", false)]), long + " […]")   // a few words are not the whole of it
+check(read([("да да да да да да да да да да да да", true), (full, false)]), full)
+check(dropCredits("Mir gefallen die Untertitel von Netflix."), "Mir gefallen die Untertitel von Netflix.")
+check(dropCredits("Vielen Dank. Untertitel von Stephanie Geiges"), "Vielen Dank.")
 check(read([("ээээээээээээээээ", false), ("", false), (full, false)]), full)
 check(read([("ээээээээээээээээ", false), ("", false)]), "")
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
