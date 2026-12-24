@@ -330,7 +330,7 @@ func notBluetooth() -> AudioDeviceID? {
 // MARK: hot key
 
 // A session event tap, the way Handy does it. It runs ahead of macOS's own shortcuts: Option-Command-Space belongs
-// to macOS by default, and on macOS 26 RegisterEventHotKey never heard it (2026-11-05; on 27.2 it does, 2026-12-24), while the tap takes
+// to macOS by default, and on macOS 26 RegisterEventHotKey never heard it (2026-11-05; on 13.7 and 27.2 it does, 2026-12-24), while the tap takes
 // it with nothing switched off in System Settings. It needs Accessibility, which pasting needs anyway. Without it, and over a password
 // field, where macOS gives a tap no key, the Carbon keys of Keys (keys.swift) stand in.
 //

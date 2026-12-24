@@ -139,7 +139,7 @@ private let mainKey: UInt32 = 1, cancelsKey: UInt32 = 2
 
     // With the event tap at work the Carbon keys stand in for it in one place: while the cursor is in a password field (Secure Input)
     // macOS gives a tap no key at all, and a dictation could be neither ended nor cancelled there. A registered hot key comes
-    // through (macOS 27.2, 2026-12-24, both keys over a real NSSecureTextField). Everywhere else the tap has taken the press already.
+    // through (macOS 13.7 and 27.2, 2026-12-24, both keys over a real NSSecureTextField). Everywhere else the tap has taken the press already.
     private var downHere = false
     private func heard(_ which: UInt32, _ down: Bool, _ at: TimeInterval, secure: Bool) {
         guard !tapOwnsKeys || secure || !down && downHere else { return }
