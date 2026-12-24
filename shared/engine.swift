@@ -381,8 +381,8 @@ final class Engine: @unchecked Sendable {
     // What the voice detector listens to: a low voice made louder. It goes by loudness too, and from a microphone turned low it took
     // whole sentences for silence: 26 of 313 short recordings by strangers (peaks under 0.007), and all of them found once
     // louder, while 300 clips of noise made as loud gave no more speech than before (2026-12-24). The measure is the tenth of a second
-    // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice. The model itself
-    // gets the sound as it was: it evens it out. nil: loud enough as it is.
+    // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice. The model itself gets the sound as it was: it evens it out.
+    // nil: loud enough as it is.
     static func audible(_ pcm: [Float]) -> [Float]? {
         let tenth = 1600
         var loud = stride(from: 0, to: max(1, pcm.count - tenth + 1), by: tenth).map { i -> Float in
@@ -396,32 +396,24 @@ final class Engine: @unchecked Sendable {
         return pcm.map { max(-1, min(1, $0 * gain)) }
     }
 
-    // What was heard as speech in either copy: made louder, a loud word alone in a long silence loses its ends, and as it is, a low voice
-    // beside it is lost. No stretch grows past `longest` by the joining: it is cut where the first one ended.
-    static func both(_ a: [Range<Int>], _ b: [Range<Int>], longest: Int) -> [Range<Int>] {
-        var out: [Range<Int>] = []
-        for r in (a + b).sorted(by: { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }) {
-            guard let last = out.last, r.lowerBound < last.upperBound else { out.append(r); continue }
-            guard r.upperBound > last.upperBound else { continue }
-            if r.upperBound - last.lowerBound <= longest { out[out.count - 1] = last.lowerBound..<r.upperBound }
-            else { out.append(last.upperBound..<r.upperBound) }
-        }
-        return out
-    }
-
     // Speech only, in pieces of at most about 30 s, cut at pauses. A pause inside a piece is kept up to 0.3 s.
     private func pieces(_ pcm: [Float]) throws -> [([Float], [Stretch])] {
         guard !pcm.isEmpty else { return [] }
         guard let vad else { return [(pcm, [(0, 0, pcm.count)])] }
         let rate = 16000, target = 30 * rate, gap = rate * 3 / 10
         let options = VadOptions(minSilenceMs: 300, speechPadMs: 120, maxSpeechMs: 30000)
-        var found = try vad.run(pcm, options: options).segments.map { Int($0.startSample)..<Int($0.endSample) }
+        var found = try vad.run(pcm, options: options).segments
+        // Whichever has more speech: a loud word alone in a long silence loses its ends when it is made louder still.
+        // Not both together: a loud word and a low sentence then go to the model as one piece, and it wrote the word alone (24 recordings
+        // made so, 2026-12-24: 38 words of the low sentences found against 47).
         if let louder = Self.audible(pcm) {
-            found = Self.both(found, try vad.run(louder, options: options).segments.map { Int($0.startSample)..<Int($0.endSample) }, longest: target)
+            let more = try vad.run(louder, options: options).segments
+            let had = found.reduce(0) { $0 + Int($1.endSample - $1.startSample) }, has = more.reduce(0) { $0 + Int($1.endSample - $1.startSample) }
+            if has > had { found = more }
         }
         var out: [([Float], [Stretch])] = [], cur: [Float] = [], map: [Stretch] = []
         for s in found {
-            let a = max(0, s.lowerBound), b = min(pcm.count, s.upperBound)
+            let a = max(0, Int(s.startSample)), b = min(pcm.count, Int(s.endSample))
             guard b > a else { continue }
             if !cur.isEmpty && cur.count + (b - a) > target { out.append((cur, map)); cur = []; map = [] }
             if !cur.isEmpty { cur += [Float](repeating: 0, count: gap) }
