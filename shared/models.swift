@@ -101,6 +101,9 @@ func readMedia(_ url: URL) throws -> [Float] {
     var samples: [Float] = []
     while let buffer = output.copyNextSampleBuffer() {
         guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+        // A video whose sound begins after its picture: silence up to there, or every subtitle would come that much too early.
+        let at = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+        if samples.isEmpty, at.isFinite, at > 0, at < 86400 { samples = [Float](repeating: 0, count: Int(at * 16000)) }
         let count = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
         let start = samples.count
         samples.append(contentsOf: repeatElement(0, count: count))

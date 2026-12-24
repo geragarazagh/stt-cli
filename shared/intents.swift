@@ -95,7 +95,9 @@ struct TranscribeFile: AppIntent {
         let given = file.fileURL?.pathExtension ?? file.filename.split(separator: ".").last.map(String.init) ?? ""
         let ext = given.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) && (1...8).contains(given.count) ? given : "m4a"
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
-        do { try file.data.write(to: copy) } catch { throw STTError(localizedStringResource: "\(error.localizedDescription)") }
+        let file = file
+        do { try await Task.detached { try file.data.write(to: copy) }.value }   // not on the main thread: a film is gigabytes, and the key waited
+        catch { throw STTError(localizedStringResource: "\(error.localizedDescription)") }
         defer { try? FileManager.default.removeItem(at: copy) }
         switch await app.transcribeForShortcut(copy) {
         case .success(let text): return .result(value: text)
