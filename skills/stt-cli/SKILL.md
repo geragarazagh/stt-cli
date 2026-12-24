@@ -46,7 +46,7 @@ Settings change only through the running app (start it first); never `defaults w
 stt-cli path/to/audio.m4a                 # text to stdout, with the model, language and dictionary set
 stt-cli --srt path/to/video.mp4 > video.srt
 stt-cli --toggle                          # starts or stops a recording, as the key does
-stt-cli record start                      # or stop, cancel: never the other of the two; a cancelled dictation, its text still being made included, goes to Recently Deleted
+stt-cli record start                      # or: stop, cancel; a cancelled dictation goes to Recently Deleted, one whose text is still being made too
 ```
 
 ## Dictionary
