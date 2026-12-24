@@ -75,8 +75,9 @@ echo '["AppIntent","EntityQuery","AppEntity","TransientEntity","AppEnum","AppSho
 swiftc -O -wmo ${TEST:+-DTESTCOPY} -target arm64-apple-macos$min -parse-as-library -module-name STT -F vendor -framework CTranscribe -framework Sparkle \
   -emit-const-values-path $tmp/STT.swiftconstvalues -Xfrontend -const-gather-protocols-file -Xfrontend $tmp/protocols.json \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks -lc++ -lz -framework Accelerate -framework Metal -framework MetalKit \
-  -o "$app/Contents/MacOS/STT" $sources 2>&1 | grep -E "error" || true
-[ -x "$app/Contents/MacOS/STT" ]
+  -o "$app/Contents/MacOS/STT" $sources > $tmp/swiftc.log 2>&1 || true
+grep -E "error" $tmp/swiftc.log || true
+[ -x "$app/Contents/MacOS/STT" ] || { cat $tmp/swiftc.log; exit 1 }   # a failed link names what is missing in other lines than its error's
 
 # Shortcuts: Metadata.appintents in Resources, as Xcode writes it (needs full Xcode). Without it the actions exist in the
 # binary and Shortcuts never lists them; ad-hoc CLT-only builds skip this step with a note.

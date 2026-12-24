@@ -46,6 +46,7 @@ final class Mute {
     private var output: AudioObjectID? { read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, AudioObjectID(0)) }
 
     func on() {
+        if device == nil { recoverAfterCrash() }
         guard device == nil, let d = output,
               read(d, kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, UInt32(0)) == 0, set(d, true) else { return }
         device = d
@@ -54,9 +55,9 @@ final class Mute {
 
     func off() {
         guard let d = device else { return }
-        _ = set(d, false)
         device = nil
-        UserDefaults.standard.removeObject(forKey: flag)
+        // Disconnected meanwhile, it comes back as muted as it went: the flag stays, for the next recording or launch to see to it.
+        if set(d, false) { UserDefaults.standard.removeObject(forKey: flag) }
     }
 
     func recoverAfterCrash() {
