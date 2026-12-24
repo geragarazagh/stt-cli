@@ -201,8 +201,8 @@ final class Engine: @unchecked Sendable {
                 let o = retry < 2 ? options(forced ?? p.heard ?? language, after: p.text)
                     : RunOptions(language: forced, family: .whisper(WhisperRunOptions(temperature: retry == 2 ? nil : 0.2, temperatureInc: 0, seed: retry == 2 ? nil : 1)))
                 let (again, againCut) = try whole(session, piece, options: o)
-                // The prompt said back («Hello, how are you?», its example of punctuation) is what noise brings with it.
-                let echo = retry < 2 && prompt(forced ?? p.heard ?? language, after: p.text).contains(again.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                // Its example of punctuation said back («Hello, how are you?») is what noise brings with the prompt.
+                let echo = retry < 2 && (punctuationExamples[forced ?? p.heard ?? language ?? ""] ?? "").contains(again.text.trimmingCharacters(in: .whitespacesAndNewlines))
                 if !againCut, !nothing(again.text), !echo, retry < 2 || again.text.count >= 30, !collapsed(again.text, seconds: seconds), !garbled(again.text, language: said) { run = again }
             }
             if isWhisper, piece.count >= 3 * 16000, cut || collapsed(run.text, seconds: seconds) || garbled(run.text, language: said) {
@@ -317,12 +317,14 @@ final class Engine: @unchecked Sendable {
     // not load at launch) is tried once more, whole, with the model loaded afresh: with history off nothing else keeps the sound.
     // `model`: its file; nil, the one loaded last.
     func transcribeSurely(_ pcm: [Float], recording: Int, model file: String?) throws -> String {
+        var refused = false   // the file itself: not loaded twice for one dictation
         do {
-            if let file, !loaded || path != file { try load(path: file) }   // another one read the last dictation in its place (below)
+            // Not this one is loaded when another read the last dictation in its place (below).
+            if let file, !loaded || path != file { refused = true; try load(path: file); refused = false }
             return try transcribe(pcm, recording: recording)
         } catch {
             // The model asked for, then the last one that worked: words by another model are worth more than none.
-            for again in [file, path == file ? nil : path].compactMap({ $0 }) where !givenUp && FileManager.default.fileExists(atPath: again) {
+            for again in [refused ? nil : file, path == file ? nil : path].compactMap({ $0 }) where !givenUp && FileManager.default.fileExists(atPath: again) {
                 do { try load(path: again); return try transcribe(pcm) } catch {}
             }
             throw error
@@ -377,7 +379,7 @@ final class Engine: @unchecked Sendable {
     // whole sentences for silence: 26 of 313 short recordings by strangers (peaks under 0.007), and all of them found once
     // louder, while 300 clips of noise made as loud gave no more speech than before (2026-12-24). The measure is the tenth of a second
     // that ten others are louder than (in a short one, a twentieth of them): a knock does not hide a low voice, and a few words in a long
-    // silence are not blown up with it. The model itself gets the sound as it was: it evens it out.
+    // silence are not blown up with it. Read ahead (below), each look has its own measure. The model itself gets the sound as it was: it evens it out.
     static func audible(_ pcm: [Float]) -> [Float] {
         let tenth = 1600
         var loud = stride(from: 0, to: max(1, pcm.count - tenth + 1), by: tenth).map { i -> Float in

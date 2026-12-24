@@ -1114,7 +1114,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             // stt-cli, another process, goes on seeing the text it began with.
             guard digest(rs[0].text) == args[3] else { return "The text was changed meanwhile and stays as it is now." }
             guard History.shared.reread(rs[0], text: args[2], model: m.id) else { return "The history could not be written: the text is as it was." }
-            if History.shared.all().first == rs[0] { lastLost = false }   // the last dictation has its text now
+            found(rs[0])
             return "ok Transcribed again with \(m.title)."
         default:
             return "Unknown command."
@@ -1318,7 +1318,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if let why {
             mute.off()
             NSSound.beep()
-            report(why, field && link == nil ? "" : L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
+            report(why, field && link == nil ? L(History.shared.keep == .never ? "A password field is active: nothing of it is kept." : "A password field is active: its sound will be in Recently Deleted.") : L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
         }
         recording = false
         stopping = true
@@ -1477,7 +1477,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return p == ProcessInfo.processInfo.processIdentifier ? nil : p
     }
     private var lastTextAt = Date()
-    var lastLost = false   // a whole dictation gave none
+    var lastLost = false { didSet { if lastLost { lostAt = Date() } } }   // a whole dictation gave none
+    private var lostAt = Date.distantPast
+    // The lost one has its text now (its record was made as it was lost); an older one read again says nothing of it.
+    func found(_ r: Recording) { if let c = r.created, abs(c.timeIntervalSince(lostAt)) < 60 { lastLost = false } }
     var lastText: String? { didSet { lastTextAt = Date(); lastLost = false } }   // where the last dictation's text went, for `status`: nothing on the screen says it
     @discardableResult func deliver(_ text: String, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }

@@ -51,6 +51,15 @@ check("said over a password field: its sound is kept, no text is made", h.takeUn
 h.erase(h.trash().filter { $0.id != r.id })
 check("the text lands in the list", h.rescued(r, text: "said", model: "m") && h.all().count == 1 && h.waitingForText([]).isEmpty)
 check("a text already there stays", !h.rescued(r, text: "other", model: "m") && r.text == "said")
+// A clock that jumped (the last purge two days ago and more) erases nothing for an hour; a period chosen now counts at once.
+let d = UserDefaults.standard; func ago(_ s: Double) -> Date { Date().addingTimeInterval(-s) }
+d.removeObject(forKey: "purgeHeld"); d.removeObject(forKey: "purgedAt")
+h.add(text: "old", samples: sound, model: "m", language: nil); let o = h.all().first { $0.text == "old" }!
+o.created = ago(90 * 86400); d.set(ago(9 * 86400), forKey: "purgedAt")
+h.purge(); h.purge(); check("a clock that jumped erases nothing at once", h.all().count == 2)
+d.set(ago(3600), forKey: "purgeHeld"); h.purge(); check("an hour later it is believed", h.all().count == 1 && d.object(forKey: "purgeHeld") == nil)
+h.add(text: "old", samples: sound, model: "m", language: nil); h.all().first { $0.text == "old" }!.created = ago(90 * 86400); d.set(ago(9 * 86400), forKey: "purgedAt")
+h.purge(now: true); check("a period just chosen counts at once", h.all().count == 1); d.set(Date(), forKey: "purgedAt")
 r.created = Date().addingTimeInterval(-90 * 86400); h.recover([r]); h.edit(r, text: "words"); h.purge()
 check("a recovered recording outlives the purge", h.all().count == 1)
 var landed = false

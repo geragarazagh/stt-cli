@@ -17,8 +17,9 @@
 //             one `recording` gave); `marked` has [+1] there, [+2] for the next. Without `take` (an older Ambo), of the one shown
 //             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…","added":[12.3]}  {"do":"drop","id":"…"}
 // STT > Ambo  {"is":"ready","model":true}  {"is":"recording","seconds":0.1,"take":7}  {"is":"reading"}  {"is":"cancelled"}
-//             `take`, on `recording`, `text` and `failed` of this Mac's microphone: which recording it is. Said again of the same one (Ambo was
-//             away, or the text of the one before came under it), its files said with `take` still count: Ambo keeps them
+//             `take`, on `recording`, `text` and `failed` of this Mac's microphone: which recording it is. Said again of the same one on
+//             the same connection (the text of the one before came under it), its files said with `take` still count: Ambo keeps them.
+//             A connection made anew knows of no files, and the numbers of an STT started again begin at 1: Ambo says its files once more
 //             {"is":"level","level":0.4,"at":12,"levels":[0.3,0.4]}: how loud each 50 ms was, from number 12 on
 //             {"is":"cancelled","elsewhere":true}: ended by the key in another app, the text is pasted there
 //             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}

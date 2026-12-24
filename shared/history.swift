@@ -329,16 +329,16 @@ enum KeepMenu {
     // A clock set wrong, far ahead, makes everything old at once, and the next dictation erased the whole history. So a purge that finds
     // more than two days gone by since the last one erases nothing for an hour, in which macOS puts such a clock right; the hourly one
     // goes by it then. After two days without STT the hour is waited too.
-    private static let purgedKey = "purgedAt"   // nosemgrep (the name of a settings key, not a secret)
-    private var heldSince: TimeInterval?   // uptime
+    private static let purgedKey = "purgedAt", heldKey = "purgeHeld"   // nosemgrep (the names of settings keys, not secrets)
+    // Kept in the settings, or one who opens STT for less than an hour at a time would never have a purge again.
     private func clockHolds() -> Bool {
-        let now = Date(), up = ProcessInfo.processInfo.systemUptime
-        if let last = UserDefaults.standard.object(forKey: Self.purgedKey) as? Date, now.timeIntervalSince(last) > 2 * 86400 {
-            guard let since = heldSince else { heldSince = up; return false }
-            guard up - since >= 3500 else { return false }
+        let d = UserDefaults.standard, now = Date()
+        if let last = d.object(forKey: Self.purgedKey) as? Date, now.timeIntervalSince(last) > 2 * 86400 {
+            guard let since = d.object(forKey: Self.heldKey) as? Date, since <= now else { d.set(now, forKey: Self.heldKey); return false }
+            guard now.timeIntervalSince(since) >= 3500 else { return false }
         }
-        heldSince = nil
-        UserDefaults.standard.set(now, forKey: Self.purgedKey)
+        d.removeObject(forKey: Self.heldKey)
+        d.set(now, forKey: Self.purgedKey)
         return true
     }
 

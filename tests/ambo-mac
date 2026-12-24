@@ -75,9 +75,16 @@ print("· begun in another app, the person comes to Ambo"); a.say(["do": "takes"
 a.levels = []; a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 2.5, "since its beginning")
 sleep(2)
 print("· begun again before the last text is there"); a.say(["do": "stop"]); _ = a.wait("reading"); a.levels = []; usleep(400_000); a.say(["do": "start"])
-var order: [String] = []; while order.count < 3, order.last != "nothing" { order.append(a.hear()["is"] as? String ?? "") }
+var order: [String] = [], takes: [Int] = []
+while order.count < 3, order.last != "nothing" {
+    d = a.hear(); order.append(d["is"] as? String ?? ""); takes.append(d["take"] as? Int ?? -1)
+    if order == ["recording"] { a.say(["do": "added", "at": 0.3, "take": takes[0]]) }   // a file added before the text of the one before
+}
 ok(order == ["recording", "text", "recording"] || order.prefix(2) == ["text", "recording"], "shown again after the text of the one before: \(order)")   // the second when it was read at once
-sleep(3)
+ok(takes.count == 3 && (order[1] == "text" ? takes[0] == takes[2] && takes[1] == takes[0] - 1 : takes[1] == takes[0] + 1), "each by its number: \(takes)")
+if order.first == "text" { a.say(["do": "added", "at": 0.3, "take": takes[1]]) }
+sleep(6); a.say(["do": "stop"]); _ = a.wait("reading"); d = a.wait("text"); ok((d["marked"] as? String ?? "").contains("[+1]"), "the file keeps its place: \(d["marked"] ?? "")")
+a.say(["do": "start"]); _ = a.wait("recording"); sleep(3)
 print("· Ambo gone and back"); a.close(); sleep(1); a = Ambo(); _ = a.wait("ready"); a.say(["do": "takes", "on": true]); d = a.wait("recording"); ok(d["seconds"] as? Double ?? 0 > 3.5, "still the same recording")   // 3 s and 1 s of waiting since it began
 sleep(1); a.say(["do": "stop"]); _ = a.wait("reading"); d = a.wait("text"); ok(!(d["text"] as? String ?? "").isEmpty, "\(d["text"] ?? "")")
 print(fails, "failed"); exit(fails == 0 ? 0 : 1)
