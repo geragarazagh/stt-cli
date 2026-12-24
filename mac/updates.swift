@@ -40,7 +40,7 @@ extension URLSessionConfiguration {
         // skipped there would silence every update here up to that number.
         for k in ["SUSkippedVersion", "SUSkippedMajorVersion", "SUSkippedMajorSubreleaseVersion"] { UserDefaults.standard.removeObject(forKey: k) }
         updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
-        do { try updater.start() } catch { updater = nil; FileHandle.standardError.write(Data("STT: updates off: \(error)\n".utf8)) }
+        do { try updater.start() } catch { updater = nil; report("Updates are off", "\(error.localizedDescription)") }
         DistributedNotificationCenter.default().addObserver(forName: sttUpdateRequest, object: nil, queue: .main) { [weak self] n in
             guard let id = n.userInfo?["id"] as? String, !id.isEmpty else { return }   // an anonymous request is not answered
             MainActor.assumeIsolated { self?.checkAsked(id) }

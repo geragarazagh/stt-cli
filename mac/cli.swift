@@ -160,10 +160,12 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     case "--srt": run = { transcribeFromCommandLine(rest) }
     case let c? where newCommands.contains(c): run = { newCommand(c, Array(rest.dropFirst()), usage: usage) }
     case "--help", "-h": print(usage); exit(0)
-    case nil: if named { print(usage); exit(0) }
+    // Under its own name too when a terminal runs it (the README's way without Homebrew): a second copy started there, showed nothing
+    // and took the running one's socket.
+    case nil: if named || !answersForItself() { print(usage); exit(0) }
     case let a? where !a.hasPrefix("-"):
         // Under its own name STT takes a file only when it exists, so nothing a system passes at launch is read as one.
-        if named || FileManager.default.fileExists(atPath: a) { run = { transcribeFromCommandLine(rest) } }
+        if named || !answersForItself() || FileManager.default.fileExists(atPath: a) { run = { transcribeFromCommandLine(rest) } }
     // An unknown --word under its own name too (2026-11-15: `STT --version` started a second copy, which showed its window and
     // took the running app's socket over). The app's own: --login, --background, --pasteboard; macOS's are one dash (-psn_…).
     case let a?: if named || a.hasPrefix("--") && !["--login", "--background", "--pasteboard"].contains(a) { fail(usage) }
@@ -371,7 +373,7 @@ private func toggle() -> Never {
 
 // What one command may weigh: a recording's text for `history text` and `history again` (a long dictation is tens of KB;
 // the windowed STT's 4 KB was for one word). The app reads it within its 1 s deadline all the same.
-let commandLimit = 256 * 1024
+let commandLimit = 1024 * 1024
 
 // A command for the running app, as one line of JSON: the words may hold any character but a newline, and the app refuses those.
 private func ask(_ command: [String]) -> Never {
@@ -623,6 +625,9 @@ private func kickstartAfterExit() -> Bool {
 // Called when the binary runs as the app (no command): settles which copy runs, as above.
 @MainActor func joinLoginJob() {
     if isJob {
+        // Open at Login switched on in System Settings while a copy started by hand runs: the job starts at once, and the person may be in
+        // the middle of a sentence. A copy that does not answer is not waited for.
+        _ = wait(600) { appState()?["busy"] as? Bool != true }
         let old = others()
         old.forEach { $0.terminate() }
         if !wait(130, { old.allSatisfy(\.isTerminated) }) { old.forEach { $0.forceTerminate() } }
@@ -794,7 +799,14 @@ func keepWord(_ k: Keep) -> String {
         historyCommand(tail, usage: usage)
     case "last":
         guard tail.isEmpty else { fail(usage) }
-        guard let r = History.shared.all().first else { fail("The history is empty.") }
+        // The text still being made is the last one: an older one was printed in its place, and passed for it in a script.
+        var state = appState()
+        if state?["transcribing"] as? Bool == true { _ = wait(600) { state = appState(); return state?["transcribing"] as? Bool != true } }
+        let r = History.shared.all().first { !($0.text ?? "").isEmpty }
+        // «2026-12-24T03:41:11Z no text: …», later than the newest there is.
+        if let last = (state?["lastDictation"] as? String)?.split(separator: " ", maxSplits: 1), last.count == 2, last[1].hasPrefix("no text") || last[1].hasPrefix("withheld"),
+           let at = ISO8601DateFormatter().date(from: String(last[0])), at >= r?.created ?? .distantPast { fail("The last dictation has no text (\(last[1])).") }
+        guard let r else { fail(Keep(cliDefaults.string(forKey: Keep.key)) == .never ? "Nothing is kept: \(cliName) keep is never." : "The history is empty.") }
         print(printableLines(r.text ?? "")); exit(0)
     default:
         fail(usage)
@@ -902,7 +914,7 @@ func keepWord(_ k: Keep) -> String {
                 ["id": r.id?.uuidString ?? "", "created": r.created.map { fmt.string(from: $0) } ?? "",
                  "deleted": r.removed.map { fmt.string(from: $0) } ?? "", "daysLeft": History.daysLeft(r), "transcribed": !r.notTranscribed,
                  "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
-                 "text": printable(r.text ?? "")]
+                 "text": printable(r.text ?? ""), "audio": r.audioURL?.path as Any]
             })
         }
         for r in rows {
