@@ -13,9 +13,12 @@
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
 // Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
-//             {"do":"added","at":12.3}: a file was added to the message at this second; `marked` has [+1] there, [+2] for the next
+//             {"do":"added","at":12.3,"take":7}: a file was added to the message at this second of the recording with that number (the
+//             one `recording` gave); `marked` has [+1] there, [+2] for the next. Without `take` (an older Ambo), of the one shown
 //             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…","added":[12.3]}  {"do":"drop","id":"…"}
-// STT > Ambo  {"is":"ready","model":true}  {"is":"recording","seconds":0.1}  {"is":"reading"}  {"is":"cancelled"}
+// STT > Ambo  {"is":"ready","model":true}  {"is":"recording","seconds":0.1,"take":7}  {"is":"reading"}  {"is":"cancelled"}
+//             `take`, on `recording`, `text` and `failed` of this Mac's microphone: which recording it is. Said again of the same one (Ambo was
+//             away, or the text of the one before came under it), its files said with `take` still count: Ambo keeps them
 //             {"is":"level","level":0.4,"at":12,"levels":[0.3,0.4]}: how loud each 50 ms was, from number 12 on
 //             {"is":"cancelled","elsewhere":true}: ended by the key in another app, the text is pasted there
 //             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}
@@ -58,6 +61,7 @@ private final class Coming {
     private(set) var takes = false
     /// When files were added to the message during the recording shown there, in seconds of it.
     fileprivate(set) var added: [Double] = []
+    fileprivate var addedTo: Int?   // the recording they were said to be of; nil: an Ambo that says none
     unowned let app: App
     var closed: () -> Void = {}
     var isOpen: Bool { source != nil }
@@ -138,7 +142,12 @@ private final class Coming {
             if takes, app.recording, app.link == nil { app.follow(into: self) }
         case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
         case "stop": if app.recording, app.link === self { app.finish() }
-        case "added": if app.recording, app.link === self, added.count < 1000, let at = d["at"] as? Double { added.append(at) }
+        case "added":
+            guard app.recording, app.link === self, added.count < 1000, let at = d["at"] as? Double else { return }
+            let take = d["take"] as? Int
+            guard take == nil || take == app.recordingNumber else { return }   // of one that has ended
+            addedTo = take
+            added.append(at)
         case "cancel": if app.recording, app.link === self { app.cancel() }
         case "sound":
             guard !id.isEmpty, id.count <= 64, let from = d["from"] as? Int, let data = (d["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
@@ -243,8 +252,9 @@ extension App {
     // Ambo shows the recording: that it runs, since when, and how loud every 50 ms of it was. `level` alone is what an
     // older Ambo reads.
     func tellRecording(_ l: AmboLink) {
-        l.added = []   // Ambo forgets its files at `recording` too: the numbers agree
-        l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt)])
+        // An Ambo that names no recording forgets its files at `recording`, whichever it is: the numbers agree.
+        if l.addedTo != recordingNumber { l.added = []; l.addedTo = nil }
+        l.say(["is": "recording", "seconds": Date().timeIntervalSince(startedAt), "take": recordingNumber])
         amboTimer?.invalidate()
         var said = 0
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self, weak l] t in
@@ -338,18 +348,18 @@ extension App {
         let files = id == nil ? l.added : added
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
-        nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
+        nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], by: String?, pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
         first.aheadOfFiles {
             defer { group.leave() }
-            do { text = try first.transcribeSurely(pcm, recording: number, model: m?.path.path); words = first.words; pairs = first.pairs } catch { failure = error }
+            do { text = try first.transcribeSurely(pcm, recording: number, model: m?.path.path); words = first.words; pairs = first.pairs; by = first.path } catch { failure = error }
         }
         if two {
             second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { seconds = second.words } }
         }
         group.notify(queue: .main) { [self] in
             secondDone()
-            var d: [String: Any] = id.map { ["id": $0] } ?? [:]
+            var d: [String: Any] = id.map { ["id": $0] } ?? ["take": number]
             if let failure {
                 notRead(pcm, m, language, saved: saved, failure)
                 readingEnded(nil)
@@ -366,7 +376,7 @@ extension App {
                 d["marked"] = marked(text, second: seconds.isEmpty ? words : seconds, doubts: !seconds.isEmpty, added: files, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
                 let lost = text.isEmpty && pcm.count >= 5 * 16000 && !noSpeech(pcm, m, language)
-                History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
+                History.shared.add(text: text, samples: pcm, model: models.first { $0.path.path == by }?.id ?? model, language: language) { r in
                     if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() }
                     else { self.notKept(copy: saved != nil) }
                     self.readingEnded(r)
@@ -375,7 +385,6 @@ extension App {
             handOut(text, to: waiters)
             l.say(d)
             // Another one begun before this text was there: Ambo takes a text for the end of what it shows, and showed no microphone.
-            // Its files so far lose their places in the text: Ambo forgets them at `recording`.
             if id == nil, recording, link === l { tellRecording(l) }
         }
     }
