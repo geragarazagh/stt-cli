@@ -144,18 +144,21 @@ private final class Coming {
             guard !id.isEmpty, id.count <= 64, let from = d["from"] as? Int, let data = (d["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
             guard app.current != nil else { say(["is": "failed", "id": id, "why": "no model"]); return }
             let c = coming[id] ?? { let c = Coming(number: app.nextNumber()); coming[id] = c; app.readySecond(); return c }()
+            // The longest there is: what follows is passed over, not asked for.
+            if c.samples.count >= Self.mostSamples { c.last = Date(); return }
             // Sound sent twice is passed over, a gap is asked for: what is read is always whole.
             guard from <= c.samples.count, from >= 0 else { say(["is": "more", "id": id, "from": c.samples.count]); return }
             let new = Self.samples(data), known = c.samples.count - from
             guard new.count > known else { return }
-            guard c.samples.count + new.count - known <= Self.mostSamples else { return }
-            c.samples.append(contentsOf: new[known...]); c.last = Date()
+            c.samples.append(contentsOf: new[known...].prefix(Self.mostSamples - c.samples.count)); c.last = Date()
             app.readAhead(c.samples, c.number, from: c.readTo, looked: c.lookedAt, looking: c.looking, second: false) { c.looking = true; c.lookedAt = $0 } then: { c.readTo = $0; c.looking = false }
             app.readAhead(c.samples, c.number, from: c.secondTo, looked: c.secondTo, looking: c.secondLooking, second: true) { _ in c.secondLooking = true } then: { c.secondTo = $0; c.secondLooking = false }
         case "end":
             guard !id.isEmpty else { return }
             let count = d["count"] as? Int ?? 0
-            guard let c = coming[id], c.samples.count >= count else { say(["is": "more", "id": id, "from": coming[id]?.samples.count ?? 0]); return }
+            // Past the longest there is nothing more to ask for: what is here is the dictation. Asked for again and again, it never
+            // ended, and every later one of that phone waited behind it.
+            guard let c = coming[id], c.samples.count >= min(count, Self.mostSamples) else { say(["is": "more", "id": id, "from": coming[id]?.samples.count ?? 0]); return }
             coming[id] = nil
             say(["is": "reading", "id": id])
             app.transcribe(c.samples, recording: c.number, for: self, id: id, added: (d["added"] as? [Double] ?? []).prefix(1000).map { $0 })
@@ -199,6 +202,7 @@ extension App {
             // (`takes`); ended by the key before that, the text is pasted.
             guard self.recording, self.link === l else { return }
             self.link = nil
+            self.forgetSecond(self.recordingNumber)
             self.leftAlone(self.recordingNumber)
         }
         ambo = l
@@ -262,11 +266,15 @@ extension App {
         else if let l = link {
             link = nil
             l.say(["is": "cancelled", "elsewhere": true])
-            let n = recordingNumber, second = self.second
-            second.queue.async { second.forgetAhead(n) }
-            secondDone()
+            forgetSecond(recordingNumber)
         }
         finish()
+    }
+    // The recording is Ambo's no more: no second reading of it, and that model may go.
+    private func forgetSecond(_ n: Int) {
+        let second = self.second
+        second.queue.async { second.forgetAhead(n) }
+        secondDone()
     }
     // A recording that runs goes on as Ambo's: its chat shows it from here.
     func follow(into l: AmboLink) {
@@ -328,14 +336,14 @@ extension App {
         let files = id == nil ? l.added : added
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
         let group = DispatchGroup()
-        nonisolated(unsafe) var text = "", words: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
+        nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
         first.aheadOfFiles {
             defer { group.leave() }
-            do { if !first.loaded, let m { try first.load(path: m.path.path) }; text = try first.transcribe(pcm, recording: number); if !two { words = first.words }; pairs = first.pairs } catch { failure = error }
+            do { text = try first.transcribeSurely(pcm, recording: number, model: m?.path.path); words = first.words; pairs = first.pairs } catch { failure = error }
         }
         if two {
-            second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { words = second.words } }
+            second.queue.async(group: group) { if (try? second.transcribe(pcm, recording: number)) != nil { seconds = second.words } }
         }
         group.notify(queue: .main) { [self] in
             secondDone()
@@ -347,18 +355,25 @@ extension App {
             } else {
                 // Said at this Mac; what a phone said stays off its clipboard. Ambo gone meanwhile: the clipboard is the one
                 // place left where the person finds it at once, whatever Copy Text says.
-                if id == nil { copyOut(text, always: !l.isOpen) }
+                if id == nil {
+                    copyOut(text, always: !l.isOpen)
+                    if !l.isOpen, !text.isEmpty { waits() }
+                }
                 d["is"] = "text"; d["text"] = text
-                d["marked"] = marked(text, second: words, doubts: two, added: files, known: spelled) { replace($0, pairs) }
+                // A second reading that failed costs the doubts alone: the first one's times still say where the files were added.
+                d["marked"] = marked(text, second: seconds.isEmpty ? words : seconds, doubts: !seconds.isEmpty, added: files, known: spelled) { replace($0, pairs) }
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
-                if text.isEmpty, pcm.count >= 5 * 16000 { noSpeech(pcm, m, language) }
+                let lost = text.isEmpty && pcm.count >= 5 * 16000 && !noSpeech(pcm, m, language)
                 History.shared.add(text: text, samples: pcm, model: model, language: language) { r in
-                    if r != nil || text.isEmpty || History.shared.keep == .never { saved?.discard() }
+                    if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() }
+                    else { self.notKept() }
                     self.readingEnded(r)
                 }
             }
             handOut(text, to: waiters)
             l.say(d)
+            // Another one begun before this text was there: Ambo takes a text for the end of what it shows, and showed no microphone.
+            if id == nil, recording, link === l { tellRecording(l) }
         }
     }
 }
