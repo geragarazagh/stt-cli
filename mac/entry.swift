@@ -1255,7 +1255,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if link != nil { readySecond() }
         if isOn("insertCopied", true) {
             copied.takesFile = { [weak self] files in
-                guard let self, let l = self.link, l.takesFiles else { return false }
+                guard let self, self.recording, let l = self.link, l.takesFiles else { return false }   // after the stop Ambo takes none
                 l.say(["is": "copied", "take": self.recordingNumber, "files": files.map(\.path)])
                 return true
             }
@@ -1308,6 +1308,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func cancel(keep: Bool = true) {
         guard recording else { return }
         _ = copied.take()
+        if link == nil { secondDone() }
         recording = false
         let n = recordingNumber, call = recorder.hasCall, m = current, language = UserDefaults.standard.string(forKey: "language")
         stopReadingAhead(forget: !keep || call)   // a call's other side is not in what was read
@@ -1422,7 +1423,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let dead = Date().timeIntervalSince(startedAt) >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             let goes = landing?.cancelled == true
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let call = recorder.hasCall, copies = copied.take(), pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let call = recorder.hasCall, copies = copied.take().filter { link == nil || !$0.attached }, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            if link == nil { secondDone() }   // loaded for the copies, it goes ten minutes from now
             let m = current, language = UserDefaults.standard.string(forKey: "language")
             soundBack()
             switch recorder.callMissed {
@@ -1482,7 +1484,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 let said = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
                 times.wait()
                 let text = inserted(copies, in: said, words: words.isEmpty ? engine.words : words)
-                if !copies.isEmpty { DispatchQueue.main.async { self.secondDone() } }
                 DispatchQueue.main.async {
                     guard self.landed(landing) else { self.readTakenBack(landing, text: text, by: by, m); return }
                     self.deliver(text, into: front)
