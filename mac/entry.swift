@@ -591,7 +591,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var asked = false
     var working = 0   // recognitions running on the engine's queue: an update waits for none (updates.swift)
 
-    init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
+    let copied: CopiedWatch   // what the person copies while they speak
+
+    init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard; copied = CopiedWatch(pasteboard) }
 
     var current: ASRModel? {
         models.first { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }
@@ -824,7 +826,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // The switches of the window, by the names `stt-cli` uses, and their defaults there.
     static let switches: [String: (key: String, standard: Bool)] = [
         "pause-media": ("pauseMedia", false), "mute-sound": ("mute", false), "paste-text": ("paste", true),
-        "copy-text": ("copyText", true)]
+        "copy-text": ("copyText", true), "insert-copied": ("insertCopied", true)]
 
     // A command from stt-cli (cli.swift, Control): "ok …" or the reason it was not done.
     func command(_ c: [String]) -> String {
@@ -1251,6 +1253,17 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func startReadingAhead() {
         recordingNumber = nextNumber(); readTo = 0; lookedAt = 0; looking = false; secondTo = 0; secondLooking = false
         if link != nil { readySecond() }
+        if isOn("insertCopied", true) {
+            copied.takesFile = { [weak self] files in
+                guard let self, let l = self.link, l.takesFiles else { return false }
+                l.say(["is": "copied", "take": self.recordingNumber, "files": files.map(\.path)])
+                return true
+            }
+            copied.start { [weak self] in
+                self?.readySecond()   // its word times will be wanted
+                return self?.recorder.seconds ?? 0
+            }
+        }
         aheadTimer?.invalidate()
         unfinished = History.shared.keep == .never ? nil : Unfinished(); unfinishedTo = 0
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -1294,6 +1307,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // to Recently Deleted as anything else thrown away, its sound at once and its text as soon as it is read (history.swift, addCancelled).
     func cancel(keep: Bool = true) {
         guard recording else { return }
+        _ = copied.take()
         recording = false
         let n = recordingNumber, call = recorder.hasCall, m = current, language = UserDefaults.standard.string(forKey: "language")
         stopReadingAhead(forget: !keep || call)   // a call's other side is not in what was read
@@ -1408,7 +1422,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let dead = Date().timeIntervalSince(startedAt) >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             let goes = landing?.cancelled == true
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let call = recorder.hasCall, copies = copied.take(), pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
             let m = current, language = UserDefaults.standard.string(forKey: "language")
             soundBack()
             switch recorder.callMissed {
@@ -1428,8 +1442,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 return
             }
             if let l = link {
-                transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters(), landing: landing)
-            } else { transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters(), landing: landing) }
+                transcribe(pcm, recording: recordingNumber, for: l, id: nil, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing)
+            } else { transcribe(pcm, recording: recordingNumber, into: front, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing) }
         }
     }
 
@@ -1449,7 +1463,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends.
-    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void], landing: Landing? = nil) {
+    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, copies: [Copied] = [], saved: Unfinished?, waiters: [(String) -> Void], landing: Landing? = nil) {
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         working += 1; dictating += 1
@@ -1459,9 +1473,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             self.takenBack(landing, pcm, m, language, saved: saved)
         }
         nonisolated(unsafe) let landing = landing   // touched on the main thread alone
+        // The other model's word times, for the places of what was copied: a tenth of the time this reading takes.
+        let times = DispatchGroup(), second = self.second
+        nonisolated(unsafe) var words: [TimedWord] = []   // written before the group ends, read after it
+        if !copies.isEmpty, secondLoaded { second.queue.async(group: times) { if (try? second.transcribe(pcm, recording: recording)) != nil { words = second.words } } }
         engine.aheadOfFiles {
             do {
-                let text = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
+                let said = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
+                times.wait()
+                let text = inserted(copies, in: said, words: words.isEmpty ? engine.words : words)
+                if !copies.isEmpty { DispatchQueue.main.async { self.secondDone() } }
                 DispatchQueue.main.async {
                     guard self.landed(landing) else { self.readTakenBack(landing, text: text, by: by, m); return }
                     self.deliver(text, into: front)
@@ -1548,6 +1569,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         restore = nil
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        copied.own()
     }
 
     // `into`: the app in front when the recording ended. Another one is there now: the person went on to something else while
@@ -1580,6 +1602,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             restore = nil
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
+            copied.own()
         }
         lastText = paste && AXIsProcessTrusted() ? "pasted" : (copy || paste ? "on the clipboard" : "in the history only")
             + (elsewhere ? " (another app had come to the front)" : "")
@@ -1614,6 +1637,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let count = pasteboard.changeCount
+        copied.own()
         if unread { return }
         restore = (saved, count)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
@@ -1622,6 +1646,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             guard pasteboard.changeCount == count else { return }
             pasteboard.clearContents()
             if !r.items.isEmpty { pasteboard.writeObjects(r.items) }
+            copied.own()
         }
     }
 

@@ -60,6 +60,7 @@ private final class Coming {
     private var buffer = Data()
     private var coming: [String: Coming] = [:]
     private(set) var takes = false
+    private(set) var takesFiles = false   // a file copied while the person speaks (copied.swift): an older Ambo has its path in the text
     /// When files were added to the message during the recording shown there, in seconds of it.
     fileprivate(set) var added: [Double] = []
     fileprivate var addedTo: Int?   // the recording they were said to be of; nil: an Ambo that says none
@@ -139,6 +140,7 @@ private final class Coming {
         switch d["do"] as? String {
         case "takes":
             takes = d["on"] as? Bool ?? false
+            takesFiles = d["files"] as? Bool ?? false
             // Begun in another app, and the person has come to Ambo: it shows there.
             if takes, app.recording, app.link == nil { app.follow(into: self) }
         case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
@@ -344,7 +346,7 @@ extension App {
 
     /// The end of a dictation for Ambo: both readings side by side, then one answer. A second reading that fails costs only
     /// the marks. Kept in the history with its sound, as any dictation: Ambo keeps no sound of its own.
-    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, added: [Double] = [], saved: Unfinished? = nil, waiters: [(String) -> Void] = [], landing: Landing? = nil) {
+    func transcribe(_ pcm: [Float], recording number: Int, for l: AmboLink, id: String?, added: [Double] = [], copies: [Copied] = [], saved: Unfinished? = nil, waiters: [(String) -> Void] = [], landing: Landing? = nil) {
         readingBegan()
         let files = id == nil ? l.added : added
         let first = engine, second = self.second, two = secondLoaded, m = current, model = m?.id ?? "", language = UserDefaults.standard.string(forKey: "language")
@@ -377,13 +379,16 @@ extension App {
             } else {
                 // Said at this Mac; what a phone said stays off its clipboard. Ambo gone meanwhile: the clipboard is the one
                 // place left where the person finds it at once, whatever Copy Text says.
+                let said = text, timed = seconds.isEmpty ? words : seconds
+                text = inserted(copies, in: said, words: timed)
                 if id == nil {
                     copyOut(text, always: !l.isOpen)
                     if !l.isOpen, !text.isEmpty { waits() }
                 }
                 d["is"] = "text"; d["text"] = text
                 // A second reading that failed costs the doubts alone: the first one's times still say where the files were added.
-                d["marked"] = marked(text, second: seconds.isEmpty ? words : seconds, doubts: !seconds.isEmpty, added: files, known: spelled) { replace($0, pairs) }
+                d["marked"] = inserted(copies, afterFiles: files.count,
+                                       inMarked: marked(said, second: timed, doubts: !seconds.isEmpty, added: files + placed(copies, timed), known: spelled) { replace($0, pairs) })
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
                 let lost = text.isEmpty && pcm.count >= 5 * 16000 && !noSpeech(pcm, m, language)
                 History.shared.add(text: text, samples: pcm, model: models.first { $0.path.path == by }?.id ?? model, language: language) { r in
