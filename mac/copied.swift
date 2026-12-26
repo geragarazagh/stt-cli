@@ -1,6 +1,7 @@
 // What the person copies while they dictate stands in the text where they were speaking when they copied it: «here is the
 // error», the error copied in silence, and on. A text or a link goes in as it is, a file and a saved screenshot as its path.
-// Tried on the author's Mac since 2026-12-26 (Opus 5.6); `stt-cli insert-copied off` ends it.
+// On by default (2026-12-26, Opus 5.6); off by Insert Copied Items in Settings, or `stt-cli insert-copied off`. The same file in
+// both editions.
 //
 // Whisper gives the times of phrases only, so the place is found by the other model's word times, as the marks for Ambo are
 // (shared/marks.swift). Without that model the text of a phrase copied in lands a few words off, at the phrase's middle.
