@@ -34,7 +34,7 @@ Grants: System Settings > Privacy & Security > Microphone (recording) and Access
 - `stt-cli models [--json]`; `stt-cli model [NAME]` (downloads first if needed, waits, ^C cancels); `stt-cli model cancel`; `stt-cli model delete NAME`.
 - `stt-cli language [CODE|auto]`, `stt-cli language --list` (the model's languages; some detect the language themselves).
 - `stt-cli key [KEY]`, `stt-cli cancel-key [KEY]`: for example `opt+cmd+space`, `cmd+esc`, `ctrl+f5`; the key needs ⌘, ⌥ or ⌃ (F-keys alone are fine; the cancel key may be plain `esc`).
-- `stt-cli paste-text|copy-text|pause-media|mute-sound [on|off]`.
+- `stt-cli paste-text|copy-text|insert-copied|pause-media|mute-sound [on|off]`.
 - `stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]`: how long history is kept; a choice that deletes recordings says how many and needs `--yes`.
 - `stt-cli start`, `stt-cli stop`, `stt-cli login on|off`, `stt-cli update` (also checks daily by itself), `stt-cli --version`.
 
