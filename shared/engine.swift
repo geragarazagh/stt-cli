@@ -532,16 +532,18 @@ func printable(_ text: String) -> String {
 
 /// The same for a text of several lines: its lines and tabs stay.
 func printableLines(_ text: String) -> String {
-    var out = String.UnicodeScalarView(), text = text
+    var out = String.UnicodeScalarView(), text = text, was: UInt32 = 0
     text.makeContiguousUTF8()
     for u in text.unicodeScalars {
         switch u.value {
+        case 10 where was == 13: break   // a Windows line end is one
         case 9, 10: out.append(u)
-        case 13: continue   // of a Windows line end
+        case 13: out.append("\n")
         case 0..<0x20, 0x7F...0x9F: out.append(" ")
-        case 0x202A...0x202E, 0x2066...0x2069, 0x200E, 0x200F, 0x061C: continue
+        case 0x202A...0x202E, 0x2066...0x2069, 0x200E, 0x200F, 0x061C: break
         default: out.append(u)
         }
+        was = u.value
     }
     return String(out)
 }

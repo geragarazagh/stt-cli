@@ -12,8 +12,9 @@
 // Everything else STT does with a dictation (Copy Text, Mute, Pause Media, the cancel key, the history, Shortcuts) it does here too.
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
-// Ambo > STT  {"do":"takes","on":true,"copies":4321}: `copies`: it takes what was copied as files (copied.swift), a text from that many
-//             characters on; without it (an older Ambo) all of it stands in the words, as in any app.  {"do":"start"} {"do":"stop"} {"do":"cancel"}
+// Ambo > STT  {"do":"takes","on":true,"copies":4321}: `copies`: it takes what was copied as files (copied.swift), a text of more
+//             characters than that too; without it (an older Ambo) all of it stands in the words, as in any app.
+//             {"do":"pasted","count":812}: what the clipboard held at that number was put into Ambo's field by hand.  {"do":"start"} {"do":"stop"} {"do":"cancel"}
 //             {"do":"added","at":12.3,"take":7}: a file was added to the message at this second of the recording with that number (the
 //             one `recording` gave); `marked` has [+1] there, [+2] for the next. Without `take` (an older Ambo), of the one shown
 //             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…","added":[12.3]}  {"do":"drop","id":"…"}
@@ -26,7 +27,7 @@
 //             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id",
 //              "marks":1,"copied":[{"path":"/…/a.png"},{"path":"/…/x.txt","made":"text"}]}: files copied while the person spoke, the first of
 //             them marked [+2] in `marked` when `marks`, the files Ambo itself named, is 1; `made` (text or picture): written down for
-//             Ambo, which moves it away. `copied` comes with `failed` too, and with `cancelled` when the microphone gave nothing.
+//             Ambo, which moves it away. `copied` comes with `failed` too, and with the `cancelled` of the windowed edition when the microphone gave nothing.
 //             {"is":"failed","id":"…","why":"…"}
 //             {"is":"more","id":"…","from":n}: sound from sample n is wanted (a connection made anew, a gap)
 // `id` is only on what came from a phone.
@@ -163,6 +164,7 @@ private final class Coming {
             addedTo = take
             added.append(at)
         case "cancel": if app.recording, app.link === self { app.cancel() }
+        case "pasted": if let n = d["count"] as? Int { app.copied.leave(n) }
         case "sound":
             guard !id.isEmpty, id.count <= 64, let from = d["from"] as? Int, let data = (d["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return }
             guard app.current != nil else { say(["is": "failed", "id": id, "why": "no model"]); return }
@@ -370,7 +372,6 @@ extension App {
             self.takenBack(landing, pcm, m, language, saved: saved)
         }
         let group = DispatchGroup()
-        let copies = missing(copies, in: l.pid)
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], by: String?, pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
         first.aheadOfFiles {

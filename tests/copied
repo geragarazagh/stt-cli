@@ -20,10 +20,11 @@ let words = ["вот", "ошибка", "и", "дальше"].enumerated().map { 
 let said = "Вот ошибка и дальше."
 
 copy("before"); w.start { now }
-let long = String(repeating: "строка\tа\r\n", count: 1000)
+let long = String(repeating: "строка\tа\r\n", count: 1000) + "a\rb"
 copy(long); copy("x"); copy(long)
 var c = w.take()
 ok(c.count == 2 && c[0].text.hasPrefix("строка\tа\nстрока"), "the same thing copied again comes once", c.count)
+ok(c[0].text.hasSuffix("а\na\nb"), "every kind of line end is one")
 var h = handed(c, longText: 4321)
 let path = h.said.first?["path"] as? String ?? ""
 ok(h.files.count == 1 && h.texts.map(\.text) == ["x"] && h.said[0]["made"] as? String == "text", "a long text is a file for Ambo, a short one stays")
@@ -31,12 +32,11 @@ ok((try? String(contentsOfFile: path, encoding: .utf8)) == c[0].text, "whole"); 
 ok(handed([Copied(at: 0, text: String(repeating: "а", count: 4321))], longText: 4321).files.isEmpty, "exactly at the limit it is text, as in a paste")
 
 w.start { now }
-copy("secret", [.init("org.nspasteboard.ConcealedType")]); copy("pasted"); w.pasted(in: 7); copy("not pasted")
+copy("secret", [.init("org.nspasteboard.ConcealedType")]); copy("pasted"); w.leave(board.changeCount); copy("again"); now += 5; copy("other"); copy("again")
 now += 1; board.clearContents(); board.setData(NSImage(systemSymbolName: "star", accessibilityDescription: nil)!.tiffRepresentation!, forType: .tiff); wait()
-now += 1; board.clearContents(); board.writeObjects([URL(fileURLWithPath: "/a/\u{200E}one two.png") as NSURL, URL(fileURLWithPath: "/a/b.md") as NSURL]); w.pasted(in: 8)
+now += 1; board.clearContents(); board.writeObjects([URL(fileURLWithPath: "/a/\u{200E}one two.png") as NSURL, URL(fileURLWithPath: "/a/b.md") as NSURL])
 c = w.take()
-ok(c.map(\.text) == ["pasted", "not pasted", "", "/a/one two.png", "/a/b.md"], "a password no; text, a picture, files", c.map(\.text))
-ok(missing(c, in: 7).count == 4 && missing(c, in: 8).count == 3 && missing(c, in: nil).count == 5, "what was pasted by hand there does not come twice")
+ok(c.map(\.text) == ["again", "other", "again", "", "/a/one two.png", "/a/b.md"], "a password no, nor what is in Ambo's field; text, a picture, files", c.map(\.text))
 h = handed(c, longText: 4321)
 ok(h.said.map { $0["made"] as? String ?? "-" } == ["picture", "-", "-"] && h.said[1]["path"] as? String == "/a/\u{200E}one two.png", "Ambo gets the picture and the paths as they are", h.said)
 for s in h.said where s["made"] != nil { try? FileManager.default.removeItem(atPath: s["path"] as! String) }

@@ -5,7 +5,8 @@
 // - in Ambo it is what a paste there would be: a file, a picture and a text longer than its field takes are attached to the message,
 //   their places marked for the model; a shorter text stands in the words. A copied chat of two million characters, put into the
 //   field as words, held Ambo's window for seconds, and the person's own request was the first line of it (2026-12-26).
-// What the person has pasted by hand into the app where the words land is there already, and does not come twice.
+// What the person pasted into Ambo's field by hand, or cut out of it, Ambo names itself (`leave`): it is there already. Of other apps nobody
+// knows what was pasted where, and a thing standing twice is seen, one left out by a guess is not.
 // On by default (2026-12-26, Opus 5.6); off by Insert Copied Items in Settings, or `stt-cli insert-copied off`. The same file in
 // both editions.
 //
@@ -18,7 +19,7 @@ import AppKit
 struct Copied {
     let at: Double, text: String
     var file: String?, picture: Data?
-    var count = 0, pastedIn: Set<pid_t> = []
+    var count = 0
 }
 
 @MainActor final class CopiedWatch {
@@ -51,11 +52,11 @@ struct Copied {
     /// STT itself wrote to the clipboard (the text of the dictation before this one): not the person's copy.
     func own() { seen = board.changeCount; changedAt = nil }
 
-    /// ⌘V in this app (entry.swift, KeyTap; a clipboard manager's too): what is on the clipboard now is there already.
-    func pasted(in app: pid_t) {
+    /// What the clipboard held at this number is in Ambo's field already.
+    func leave(_ count: Int) {
         guard timer != nil else { return }
         readNow()
-        for i in found.indices where found[i].count == board.changeCount { found[i].pastedIn.insert(app) }
+        found.removeAll { $0.count == count }
     }
 
     private func readNow() { look(); if changedAt != nil { read() } }
@@ -83,9 +84,11 @@ struct Copied {
         // A picture and a text together: cells and styled text carry a picture of themselves, and the text is meant; otherwise
         // whichever the app put first.
         let pictures: Set<NSPasteboard.PasteboardType> = [.png, .tiff], first = types.first { pictures.contains($0) || $0 == .string }
-        if let s = board.string(forType: .string), first == .string || types.contains(.rtf) || types.contains(.tabularText) {
-            add(Copied(at: at, text: printableLines(s).trimmingCharacters(in: .whitespacesAndNewlines)))
-        } else if first != nil {
+        // A picture copied out of a text comes with a string of nothing but its place.
+        let s = printableLines(board.string(forType: .string) ?? "").replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.isEmpty, first == .string || types.contains(.rtf) || types.contains(.tabularText) {
+            add(Copied(at: at, text: s))
+        } else if !pictures.isDisjoint(with: types) {
             guard let d = board.data(forType: .png) ?? board.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) else { return }
             add(Copied(at: at, text: "", picture: d))
         }
@@ -93,16 +96,16 @@ struct Copied {
 
     private func add(_ c: Copied) {
         guard !c.text.isEmpty || c.picture != nil else { return }
-        // The same thing again in one dictation is an unsure hand: a chat copied twice made a text of twice its length (2026-12-26).
-        if let i = found.firstIndex(where: { $0.text == c.text && $0.picture == c.picture }) { found[i].count = board.changeCount; return }
+        // A file, a picture or a long text comes once: a chat copied twice made a text of twice its length (2026-12-26). A word or a link
+        // may be meant at two places, but not within 3 s: that is an unsure hand.
+        let once = c.file != nil || c.picture != nil || c.text.utf16.count > 1000
+        if let i = found.lastIndex(where: { $0.text == c.text && $0.file == c.file && $0.picture == c.picture }),
+           once || i == found.count - 1 && c.at - found[i].at <= 3 { found[i].count = board.changeCount; return }
         guard found.count < Self.most else { return }
         found.append(c)
         found[found.count - 1].count = board.changeCount
     }
 }
-
-/// What is not yet there where the words land. `app`: nil when STT itself is in front.
-func missing(_ copies: [Copied], in app: pid_t?) -> [Copied] { copies.filter { c in app.map { !c.pastedIn.contains($0) } ?? true } }
 
 /// For Ambo: what is attached to its message, and what stands in the words. A picture and a long text have no file: they are written
 /// down here, and Ambo moves them among its own (`made`).
@@ -177,7 +180,7 @@ func inserted(_ copies: [Copied], afterFiles files: Int, tagged: Bool, inMarked 
     var out = text
     for (k, c) in copies.enumerated().reversed() {
         let mark = "[+\(files + k + 1)]", own = c.text.contains("\n") || c.file != nil
-        let t = tagged ? "<copied>" + (own ? "\n\(c.text)\n" : c.text) + "</copied>" : c.text
+        let t = tagged ? "<copied>" + (own ? "\n\(c.text)\n" : c.text).replacingOccurrences(of: "</copied>", with: "<\\/copied>") + "</copied>" : c.text
         guard var r = out.range(of: mark, options: .backwards) else { out += (own ? "\n" : " ") + t; continue }
         guard own else { out.replaceSubrange(r, with: t); continue }
         // On lines of its own, with no space left at the break.
