@@ -239,7 +239,7 @@ private func printJSON(_ obj: Any) -> Never {
                 "created": r.created.map { fmt.string(from: $0) } ?? "",
                 "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
                 "model": printable(r.model ?? ""),
-                "text": printable(r.text ?? ""),
+                "text": printableLines(r.text ?? ""),
             ]
             if let lang = r.language { d["language"] = printable(lang) }
             if let audio = r.audioURL?.path { d["audio"] = audio }
@@ -938,7 +938,7 @@ func keepWord(_ k: Keep) -> String {
                 ["id": r.id?.uuidString ?? "", "created": r.created.map { fmt.string(from: $0) } ?? "",
                  "deleted": r.removed.map { fmt.string(from: $0) } ?? "", "daysLeft": History.daysLeft(r), "transcribed": !r.notTranscribed,
                  "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
-                 "text": printable(r.text ?? ""), "audio": r.audioURL?.path as Any]
+                 "text": printableLines(r.text ?? ""), "audio": r.audioURL?.path as Any]
             })
         }
         for r in rows {
@@ -997,9 +997,6 @@ func keepWord(_ k: Keep) -> String {
 
 // A text by its fingerprint, for the app to see that it is still the one the command read.
 func digest(_ text: String?) -> String { SHA256.hash(data: Data((text ?? "").utf8)).map { String(format: "%02x", $0) }.joined() }
-
-// Lines stay lines; each goes through printable.
-private func printableLines(_ s: String) -> String { s.components(separatedBy: "\n").map(printable).joined(separator: "\n") }
 
 @MainActor private func one(_ id: String) -> (Recording?, several: Bool) {
     let want = id.uppercased(), hits = (History.shared.all() + History.shared.trash()).filter { $0.id?.uuidString.hasPrefix(want) == true }

@@ -370,6 +370,9 @@ final class Engine: @unchecked Sendable {
     func garbled(_ text: String, language: String?) -> Bool {
         let all = NSRange(text.startIndex..., in: text)
         if letterRun.firstMatch(in: text, range: all) != nil { return true }
+        // Half a letter: Whisper writes a Cyrillic one in two pieces and now and then gives one of them («\u{FFFD}много размера», 1 of 935
+        // dictations, 2026-12-27; the same sound read again was whole).
+        if text.contains("\u{FFFD}") { return true }
         if glued.numberOfMatches(in: text, range: all) >= 2 { return true }
         guard let language else { return false }
         return foreignScripts.contains { own, re in !own.contains(language) && re.firstMatch(in: text, range: all) != nil }
@@ -527,8 +530,24 @@ func printable(_ text: String) -> String {
     return String(out)
 }
 
+/// The same for a text of several lines: its lines and tabs stay.
+func printableLines(_ text: String) -> String {
+    var out = String.UnicodeScalarView(), text = text
+    text.makeContiguousUTF8()
+    for u in text.unicodeScalars {
+        switch u.value {
+        case 9, 10: out.append(u)
+        case 13: continue   // of a Windows line end
+        case 0..<0x20, 0x7F...0x9F: out.append(" ")
+        case 0x202A...0x202E, 0x2066...0x2069, 0x200E, 0x200F, 0x061C: continue
+        default: out.append(u)
+        }
+    }
+    return String(out)
+}
+
 func clean(_ text: String, language: String? = nil) -> String {
-    var s = printable(text)
+    var s = printable(text).replacingOccurrences(of: "\u{FFFD}", with: "")   // what no rerun mended (garbled)
     for pattern in language == "en" ? [filler, englishFiller] : [filler] {
         // From the end, so the ranges before stay valid. A filler that closed a sentence leaves its full stop
         // («толщиной, м-м-м.» > «толщиной.»); one that opened a sentence hands its capital on («Ммм, да.» > «Да.»).

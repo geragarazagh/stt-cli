@@ -1,0 +1,59 @@
+#!/bin/bash
+# What is copied while a dictation runs (mac/copied.swift): what the watch takes from a clipboard of its own, how it stands in the
+# text, and what goes to Ambo as a file. The faults behind it: a chat copied twice made a text of twice its length, and two million
+# characters went into Ambo's field as words (2026-12-26).
+#   tests/copied
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+{ echo 'import Foundation'; sed -n '/^func printable/,/^}/p' shared/engine.swift; } > "$tmp/s.swift"
+cat > "$tmp/main.swift" <<'S'
+import AppKit
+@MainActor func run() {
+var fails = 0
+func ok(_ b: Bool, _ s: String, _ got: Any = "") { print(b ? "ok    \(s)" : "FAIL  \(s): \(got)"); if !b { fails += 1 } }
+let board = NSPasteboard(name: .init("stt.test.copied.\(getpid())")), w = CopiedWatch(board)
+var now = 0.0
+func wait() { RunLoop.main.run(until: Date().addingTimeInterval(0.5)) }
+func copy(_ s: String, _ more: [NSPasteboard.PasteboardType] = []) { now += 1; board.clearContents(); board.setString(s, forType: .string); for t in more { board.setData(Data(), forType: t) }; wait() }
+let words = ["вот", "ошибка", "и", "дальше"].enumerated().map { TimedWord(start: Double($0) + 0.5, end: Double($0) + 0.9, text: $1) }
+let said = "Вот ошибка и дальше."
+
+copy("before"); w.start { now }
+let long = String(repeating: "строка\tа\r\n", count: 1000)
+copy(long); copy("x"); copy(long)
+var c = w.take()
+ok(c.count == 2 && c[0].text.hasPrefix("строка\tа\nстрока"), "the same thing copied again comes once", c.count)
+var h = handed(c, longText: 4321)
+let path = h.said.first?["path"] as? String ?? ""
+ok(h.files.count == 1 && h.texts.map(\.text) == ["x"] && h.said[0]["made"] as? String == "text", "a long text is a file for Ambo, a short one stays")
+ok((try? String(contentsOfFile: path, encoding: .utf8)) == c[0].text, "whole"); try? FileManager.default.removeItem(atPath: path)
+ok(handed([Copied(at: 0, text: String(repeating: "а", count: 4321))], longText: 4321).files.isEmpty, "exactly at the limit it is text, as in a paste")
+
+w.start { now }
+copy("secret", [.init("org.nspasteboard.ConcealedType")]); copy("pasted"); w.pasted(in: 7); copy("not pasted")
+now += 1; board.clearContents(); board.setData(NSImage(systemSymbolName: "star", accessibilityDescription: nil)!.tiffRepresentation!, forType: .tiff); wait()
+now += 1; board.clearContents(); board.writeObjects([URL(fileURLWithPath: "/a/\u{200E}one two.png") as NSURL, URL(fileURLWithPath: "/a/b.md") as NSURL]); w.pasted(in: 8)
+c = w.take()
+ok(c.map(\.text) == ["pasted", "not pasted", "", "/a/one two.png", "/a/b.md"], "a password no; text, a picture, files", c.map(\.text))
+ok(missing(c, in: 7).count == 4 && missing(c, in: 8).count == 3 && missing(c, in: nil).count == 5, "what was pasted by hand there does not come twice")
+h = handed(c, longText: 4321)
+ok(h.said.map { $0["made"] as? String ?? "-" } == ["picture", "-", "-"] && h.said[1]["path"] as? String == "/a/\u{200E}one two.png", "Ambo gets the picture and the paths as they are", h.said)
+for s in h.said where s["made"] != nil { try? FileManager.default.removeItem(atPath: s["path"] as! String) }
+
+func text(_ c: [Copied]) -> String { inserted(c, in: said, words: words) }
+ok(text([Copied(at: 2.2, text: "E42")]) == "Вот ошибка E42 и дальше.", "a short one in the sentence", text([Copied(at: 2.2, text: "E42")]))
+let two = [Copied(at: 2.2, text: "/a/one two.png", file: "/a/one two.png"), Copied(at: 2.3, text: "/a/b.md", file: "/a/b.md")]
+ok(text(two) == "Вот ошибка\n/a/one two.png\n/a/b.md\nи дальше.", "a path on a line of its own", text(two))
+ok(text([Copied(at: 2.2, text: "", picture: Data())]) == said, "a picture alone leaves no trace in plain text")
+let files = [Copied(at: 2.2, text: "/a.png", file: "/a.png")], texts = [Copied(at: 9, text: "l1\n  l2"), Copied(at: 0.1, text: "E42")]
+let m = inserted(texts, afterFiles: 2, tagged: true, inMarked: marked(said, second: words, doubts: false, added: [3.2] + placed(files + texts, words)))
+ok(m == "<copied>E42</copied> Вот ошибка [+2] и [+1] дальше.\n<copied>\nl1\n  l2\n</copied>", "marked for the model", m)
+ok(inserted(texts, afterFiles: 0, tagged: true, inMarked: "").isEmpty, "nothing said, nothing inserted")
+board.releaseGlobally()
+print(fails, "failed"); exit(fails == 0 ? 0 : 1)
+}
+MainActor.assumeIsolated { run() }
+S
+swiftc -o "$tmp/t" "$tmp/s.swift" "$tmp/main.swift" mac/copied.swift shared/marks.swift 2>&1 | grep -E "error|warning" && exit 1
+"$tmp/t"

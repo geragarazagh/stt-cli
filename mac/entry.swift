@@ -340,6 +340,7 @@ struct KeyTapState: Equatable, Sendable {
     var shortcut: Shortcut
     var cancelKey: Shortcut?
     var canCancel: Bool   // a recording runs, or its text is not given out yet
+    var watchesPaste: Bool   // copied.swift: what the person pastes by hand while they speak
     var capturingShortcut: Bool
 }
 
@@ -347,6 +348,7 @@ enum KeyTapAction: Sendable {
     case pressed(at: TimeInterval)    // the system's uptime when the key moved, not when the main thread got round to it
     case released(at: TimeInterval)
     case cancel
+    case pasted
     case recorded(key: Int, mods: Int)
 }
 
@@ -432,6 +434,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 swallowIsShortcut = false
                 return nil
             }
+            // ⌘V and ⌥⇧⌘V, and those a clipboard manager presses.
+            if s.watchesPaste, key == kVK_ANSI_V, mods & cmdKey != 0, mods & controlKey == 0, !repeated { dispatch(.pasted) }
             return Unmanaged.passUnretained(event)
         }
 
@@ -694,7 +698,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     private var currentTapState: KeyTapState? {
         guard let keys else { return nil }
-        return KeyTapState(shortcut: keys.shortcut, cancelKey: keys.cancelKey, canCancel: recording || !landings.isEmpty, capturingShortcut: false)
+        return KeyTapState(shortcut: keys.shortcut, cancelKey: keys.cancelKey, canCancel: recording || !landings.isEmpty, watchesPaste: recording, capturingShortcut: false)
     }
 
     func syncTapState() {
@@ -763,6 +767,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         switch action {
         case .pressed(let at): pressed(for: takingAmbo, at: at)
         case .released(let at): released(at: at)
+        case .pasted: if let app = Self.front { copied.pasted(in: app) }
         case .cancel: cancelByKey()
         case .recorded: break   // no window records a key here: `stt-cli key` sets it
         }
@@ -1216,10 +1221,15 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     // No window here to say it in: the alert sound is heard at once, the words are in `status`.
-    private func noSound(_ name: String) {
+    private func noSound(_ name: String, _ copies: [Copied] = []) {
         handOut("")
         lastText = "no text: no sound came from “\(name)”"; lastLost = true; lostID = nil
-        if let l = link { l.say(["is": "failed", "why": "no sound", "microphone": name, "take": recordingNumber]) } else { NSSound.beep() }
+        if let l = link {
+            var d: [String: Any] = ["is": "failed", "why": "no sound", "microphone": name, "take": recordingNumber]
+            let left = l.over(missing(copies, in: l.pid)).said   // the pictures and files are not lost with the voice
+            if !left.isEmpty { d["copied"] = left; d["marks"] = 0 }
+            l.say(d)
+        } else { NSSound.beep() }
         report("No sound from “\(name)”", "nothing was recorded: check the input device and its input volume in Sound settings")
     }
 
@@ -1254,11 +1264,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         recordingNumber = nextNumber(); readTo = 0; lookedAt = 0; looking = false; secondTo = 0; secondLooking = false
         if link != nil { readySecond() }
         if isOn("insertCopied", true) {
-            copied.takesFile = { [weak self] files in
-                guard let self, self.recording, let l = self.link, l.takesFiles else { return false }   // after the stop Ambo takes none
-                l.say(["is": "copied", "take": self.recordingNumber, "files": files.map(\.path)])
-                return true
-            }
             copied.start { [weak self] in
                 self?.readySecond()   // its word times will be wanted
                 return self?.recorder.seconds ?? 0
@@ -1423,7 +1428,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let dead = Date().timeIntervalSince(startedAt) >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             let goes = landing?.cancelled == true
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let call = recorder.hasCall, copies = copied.take().filter { link == nil || !$0.attached }, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let call = recorder.hasCall, copies = copied.take(), pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
             if link == nil { secondDone() }   // loaded for the copies, it goes ten minutes from now
             let m = current, language = UserDefaults.standard.string(forKey: "language")
             soundBack()
@@ -1434,7 +1439,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             if dead {
                 saved?.discard(); _ = landed(landing)
-                if goes { handOut(""); link?.say(["is": "cancelled"]) } else { noSound(name) }
+                if goes { handOut(""); link?.say(["is": "cancelled"]) } else { noSound(name, copies) }
                 return
             }
             if goes {
@@ -1445,7 +1450,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             if let l = link {
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing)
-            } else { transcribe(pcm, recording: recordingNumber, into: front, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing) }
+            } else { transcribe(pcm, recording: recordingNumber, into: front, copies: missing(copies, in: front), saved: saved, waiters: takeWaiters(), landing: landing) }
         }
     }
 

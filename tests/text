@@ -50,6 +50,8 @@ check(read([("еееееееееееееееееееееееее и потом �
 check(dropCredits("Vielen Dank. Untertitel von Stephanie Geiges"), "Vielen Dank.")
 check(read([("ээээээээээээээээ", false), ("", false), (full, false)]), full)
 check(read([("ээээээээээээээээ", false), ("", false)]), "")
+check(read([("\u{FFFD}много размера и потом ещё много всякого, что было сказано", false), (full, false)]), full)   // half a letter
+check(read([("\u{FFFD}много размера и потом ещё много всякого, что было сказано", false)]), "много размера и потом ещё много всякого, что было сказано")
 check(read([("", false), (full, false)]), full)   // nothing at all for clear speech, now and then
 check(read([("", false), ("Спасибо.", false)]), "")   // noise
 check(read([("Продолжение следует...", false), (full, false)]), full)   // a film's credit in the place of speech

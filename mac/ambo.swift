@@ -12,7 +12,8 @@
 // Everything else STT does with a dictation (Copy Text, Mute, Pause Media, the cancel key, the history, Shortcuts) it does here too.
 // The result is the text as STT would paste it, and the same text marked for a model to read (marks.swift).
 //
-// Ambo > STT  {"do":"takes","on":true}  {"do":"start"} {"do":"stop"} {"do":"cancel"}
+// Ambo > STT  {"do":"takes","on":true,"copies":4321}: `copies`: it takes what was copied as files (copied.swift), a text from that many
+//             characters on; without it (an older Ambo) all of it stands in the words, as in any app.  {"do":"start"} {"do":"stop"} {"do":"cancel"}
 //             {"do":"added","at":12.3,"take":7}: a file was added to the message at this second of the recording with that number (the
 //             one `recording` gave); `marked` has [+1] there, [+2] for the next. Without `take` (an older Ambo), of the one shown
 //             {"do":"sound","id":"…","from":0,"data":"base64"}  {"do":"end","id":"…","added":[12.3]}  {"do":"drop","id":"…"}
@@ -22,7 +23,11 @@
 //             A connection made anew knows of no files, and the numbers of an STT started again begin at 1: Ambo says its files once more
 //             {"is":"level","level":0.4,"at":12,"levels":[0.3,0.4]}: how loud each 50 ms was, from number 12 on
 //             {"is":"cancelled","elsewhere":true}: ended by the key in another app, the text is pasted there
-//             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id"}  {"is":"failed","id":"…","why":"…"}
+//             {"is":"text","id":"…","text":"…","marked":"…","recording":"history id",
+//              "marks":1,"copied":[{"path":"/…/a.png"},{"path":"/…/x.txt","made":"text"}]}: files copied while the person spoke, the first of
+//             them marked [+2] in `marked` when `marks`, the files Ambo itself named, is 1; `made` (text or picture): written down for
+//             Ambo, which moves it away. `copied` comes with `failed` too, and with `cancelled` when the microphone gave nothing.
+//             {"is":"failed","id":"…","why":"…"}
 //             {"is":"more","id":"…","from":n}: sound from sample n is wanted (a connection made anew, a gap)
 // `id` is only on what came from a phone.
 //
@@ -60,7 +65,7 @@ private final class Coming {
     private var buffer = Data()
     private var coming: [String: Coming] = [:]
     private(set) var takes = false
-    private(set) var takesFiles = false   // a file copied while the person speaks (copied.swift): an older Ambo has its path in the text
+    private(set) var longText: Int?   // `copies`
     /// When files were added to the message during the recording shown there, in seconds of it.
     fileprivate(set) var added: [Double] = []
     fileprivate var addedTo: Int?   // the recording they were said to be of; nil: an Ambo that says none
@@ -87,6 +92,12 @@ private final class Coming {
     /// Sound from a phone is still coming: an update waits for it.
     // A phone that went silent for a minute is not waited for.
     var receiving: Bool { coming.values.contains { $0.last.timeIntervalSinceNow > -60 } }
+
+    /// What was copied, as this Ambo takes it.
+    func over(_ copies: [Copied]) -> (files: [Copied], said: [[String: Any]], texts: [Copied]) {
+        guard isOpen, let longText else { return ([], [], copies) }
+        return handed(copies, longText: longText)
+    }
 
     func ready() { say(["is": "ready", "model": app.current != nil]) }
 
@@ -140,7 +151,7 @@ private final class Coming {
         switch d["do"] as? String {
         case "takes":
             takes = d["on"] as? Bool ?? false
-            takesFiles = d["files"] as? Bool ?? false
+            longText = d["copies"] as? Int
             // Begun in another app, and the person has come to Ambo: it shows there.
             if takes, app.recording, app.link == nil { app.follow(into: self) }
         case "start": if let why = app.startForAmbo(self) { say(["is": "failed", "why": why]) }
@@ -359,6 +370,7 @@ extension App {
             self.takenBack(landing, pcm, m, language, saved: saved)
         }
         let group = DispatchGroup()
+        let copies = missing(copies, in: l.pid)
         nonisolated(unsafe) var text = "", words: [TimedWord] = [], seconds: [TimedWord] = [], by: String?, pairs: [(heard: String, written: String)] = [], failure: Error?   // each written by one queue before the group ends
         group.enter()
         first.aheadOfFiles {
@@ -372,6 +384,9 @@ extension App {
             secondDone()
             guard landed(landing) else { readTakenBack(landing, text: failure == nil ? text : nil, by: by, m); return }
             var d: [String: Any] = id.map { ["id": $0] } ?? ["take": number]
+            // Ambo gone meanwhile: the words go to the clipboard, as in any app.
+            let over = l.over(copies)
+            if !over.said.isEmpty { d["copied"] = over.said; d["marks"] = files.count }
             if let failure {
                 notRead(pcm, m, language, saved: saved, failure)
                 readingEnded(nil)
@@ -380,15 +395,15 @@ extension App {
                 // Said at this Mac; what a phone said stays off its clipboard. Ambo gone meanwhile: the clipboard is the one
                 // place left where the person finds it at once, whatever Copy Text says.
                 let said = text, timed = seconds.isEmpty ? words : seconds
-                text = inserted(copies, in: said, words: timed)
+                text = inserted(over.texts, in: said, words: timed)
                 if id == nil {
                     copyOut(text, always: !l.isOpen)
                     if !l.isOpen, !text.isEmpty { waits() }
                 }
                 d["is"] = "text"; d["text"] = text
                 // A second reading that failed costs the doubts alone: the first one's times still say where the files were added.
-                d["marked"] = inserted(copies, afterFiles: files.count,
-                                       inMarked: marked(said, second: timed, doubts: !seconds.isEmpty, added: files + placed(copies, timed), known: spelled) { replace($0, pairs) })
+                d["marked"] = inserted(over.texts, afterFiles: files.count + over.files.count, tagged: l.longText != nil,
+                                       inMarked: marked(said, second: timed, doubts: !seconds.isEmpty, added: files + placed(over.files + over.texts, timed), known: spelled) { replace($0, pairs) })
                 // Speech that came back as nothing is not thrown away with it (entry.swift, transcribe).
                 let lost = text.isEmpty && pcm.count >= 5 * 16000 && !noSpeech(pcm, m, language)
                 History.shared.add(text: text, samples: pcm, model: models.first { $0.path.path == by }?.id ?? model, language: language) { r in
