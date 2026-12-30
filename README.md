@@ -43,6 +43,8 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli language [CODE|auto|--list]                 prints, sets or lists the language
        stt-cli key [KEY] | cancel-key [KEY]                prints or sets the recording / cancel key (opt+cmd+space, cmd+esc)
        stt-cli paste-text|copy-text [on|off]               after recognition: paste into the app in front / leave on the clipboard
+       stt-cli insert-copied [on|off]                      what is copied while recording stands in the text where it was copied
+       (a file as its path; in Ambo files, pictures and long texts are attached)
        stt-cli pause-media|mute-sound [on|off]             while recording: pause what plays / mute the sound
        stt-cli keep [never|1-day|7-days|30-days|1-year|forever] [--yes]   prints or sets how long history is kept
        stt-cli restore-words | restore-pairs               brings back removed built-in words / replacements
@@ -54,7 +56,5 @@ Usage: stt-cli [--srt] FILE...                              prints the text of e
        stt-cli history text ID TEXT                        replaces a recording's text
        stt-cli history again ID [MODEL]                    transcribes a recording again (with another downloaded model)
 ```
-
-Dictations are kept with their sound for 30 days (`stt-cli keep`), then erased. The dictionary follows you between your Macs through iCloud.
 
 The same app with its window: [STT](https://github.com/geragarazagh/stt).
