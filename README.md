@@ -18,6 +18,8 @@ stt-cli login on
 
 Or download [`STT.dmg`](https://github.com/geragarazagh/stt-cli/releases/latest/download/STT.dmg); the command is then `/Applications/STT.app/Contents/MacOS/STT`.
 
+Dictations are kept with their sound for 30 days (`stt-cli keep`), then erased. The dictionary follows you between your Macs through iCloud.
+
 ## Commands
 
 ```text
