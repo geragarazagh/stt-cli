@@ -2,7 +2,7 @@
 
 # STT CLI
 
-Dictation for Mac without a window, set from the command line by a person or an agent: a local model turns speech into text at the cursor.
+A local model turns speech into text at the cursor.
 
 Apple silicon.
 
